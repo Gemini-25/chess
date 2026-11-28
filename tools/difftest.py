@@ -23,7 +23,27 @@ Additional checks at randomly chosen plies:
     en-passant square after every double push, and sometimes with only 4 or 5
     fields) must give the same legal moves, the same normalised FEN and the
     SAME hash key as the position reached through the move list (this
-    verifies incremental Zobrist == from scratch on the release binary).
+    verifies incremental Zobrist == from scratch on the release binary);
+  * "children": every legal move of the position is appended in turn and
+    san / fen / status / legal of the resulting position are compared (SAN
+    of ALL legal moves, not only of the move the game happens to play);
+  * "illegal": tokens that are NOT legal moves (pseudo-legal but illegal
+    moves, castling attempts, wrong promotion suffixes, king-takes-rook
+    castling, 0000, garbage) must be refused with exactly
+    `info string illegal move <tok>` and stop the move list at that point;
+  * "search": `go depth D` / `go nodes N` twice; bestmove and the whole PV
+    must be legal for python-chess, nodes <= N, a mate in one that
+    python-chess finds must be reported as `score mate 1` and played, mate
+    scores with a complete PV must end in checkmate, and both runs must be
+    identical apart from time/nps;
+  * "eval mirror": `eval` of the colour-flipped position (board.mirror())
+    must be the same number (side-to-move point of view).
+
+Static checks (no random games): the tricky list in 6/5/4-field spellings,
+perft 1..3 on it, every square as en-passant field on many positions
+(python-chess trusts the field; the oracle here is board._valid_ep_square()),
+move-counter edge values, and a FEN mutation fuzz (crash / acceptance /
+agreement on every FEN both sides accept).
 
 Games start from the initial position, from a list of tricky FENs (en
 passant pins/discoveries, castling, promotions, mates, stalemates, 50-move
@@ -34,7 +54,8 @@ promotions (incl. under-promotions), castling, en passant, move reversals
 "style".
 
 Everything is a pure function of --seed and the game index, so results do
-not depend on --jobs. python-chess is a development-time oracle only.
+not depend on --jobs (--jobs 1 keeps a single engine process alive for the
+whole run). python-chess is a development-time oracle only.
 
 Usage:
     .venv/bin/python tools/difftest.py [--games N] [--seed S] [--jobs J]
@@ -389,6 +410,14 @@ class Engine:
             return None, None, None, raw
         return divide, order, total, raw
 
+    def go(self, cmd):
+        """Runs a `go ...` search; returns every line up to and including
+        `bestmove`. (Never batch this with `isready`: while a search is
+        pending the reader thread answers `isready` out of order.)"""
+        self.send(cmd)
+        out, last = self.read_until(lambda l: l.startswith("bestmove"))
+        return out + [last]
+
     def restart(self):
         self.close(kill=True)
         self.start()
@@ -593,6 +622,9 @@ class Game:
     def __init__(self, gi):
         self.gi = gi
         self.rng = random.Random(f"{OPTS.seed}/{gi}")
+        # Separate stream for scheduling the auxiliary checks, so that
+        # switching them on or off never changes the games themselves.
+        self.aux = random.Random(f"{OPTS.seed}/{gi}/aux")
         self.kind, self.start = choose_start(gi, self.rng)
         self.style = self.rng.choice(STYLE_NAMES)
         self.board = chess.Board(self.start)
@@ -605,13 +637,14 @@ class Game:
 
     # ----- reporting -----
 
-    def pos_cmd(self):
+    def pos_cmd(self, extra=()):
         if self.kind == "startpos":
             cmd = "position startpos"
         else:
             cmd = "position fen " + self.start
-        if self.ucis:
-            cmd += " moves " + " ".join(self.ucis)
+        moves = self.ucis + list(extra)
+        if moves:
+            cmd += " moves " + " ".join(moves)
         return cmd
 
     def report(self, cls, command, expected, actual, note=""):
@@ -748,6 +781,9 @@ class Game:
         board = self.board
         want_fen = board.fen()
         want_legal = oracle_legal(board)
+        # Always re-send the position: other checks (FEN reset, children,
+        # eval mirror) leave the engine on a different position object.
+        ENG.batch([self.pos_cmd()])
         for depth in (1, 2, 3):
             if depth == 3 and py_perft(board, 2) > OPTS.perft_d3_limit:
                 self.stats["perft_d3_skipped"] += 1
@@ -777,7 +813,12 @@ class Game:
         # The engine position must be untouched by perft.
         lines = ENG.batch(["fen", "legal"])
         if len(lines) != 2 or lines[0] != "fen " + want_fen or lines[1].split()[1:] != want_legal:
-            self.report("perft-side-effect", "perft N; fen; legal", ["fen " + want_fen, "legal " + " ".join(want_legal)], lines)
+            self.report(
+                "perft-side-effect",
+                "perft N; fen; legal",
+                ["fen " + want_fen, ("legal " + " ".join(want_legal)).strip()],
+                lines,
+            )
 
     def check_fen_reset(self):
         """The same position given as a bare FEN (raw ep square, maybe fewer
@@ -816,6 +857,277 @@ class Game:
                 "key after `position ... moves ...` differs from the key of the same position set up from its FEN",
             )
 
+    def check_children(self):
+        """Appends every legal move in turn and compares san / fen / status /
+        legal of the child position (history included)."""
+        board = self.board
+        moves = list(board.legal_moves)
+        if not moves:
+            return
+        cmds, want = [], []
+        for m in moves:
+            san = board.san(m)
+            board.push(m)
+            cmds += [self.pos_cmd([m.uci()]), "san", "fen", "status", "legal"]
+            want.append(
+                [
+                    ("san " + " ".join(self.sans + [san])).strip(),
+                    "fen " + board.fen(),
+                    "status " + oracle_status(board),
+                    ("legal " + " ".join(oracle_legal(board))).strip(),
+                ]
+            )
+            board.pop()
+        lines = ENG.batch(cmds)
+        self.stats["children_checks"] += 1
+        self.stats["children_positions"] += len(moves)
+        if len(lines) != 4 * len(moves):
+            self.report("children-protocol", "; ".join(cmds[:5]) + " ...", f"{4 * len(moves)} lines", lines[:12])
+            return
+        for i, m in enumerate(moves):
+            got = lines[4 * i : 4 * i + 4]
+            for name, w, g in zip(("san", "fen", "status", "legal"), want[i], got):
+                if w != g:
+                    note = ""
+                    if name == "san":
+                        note = f"SAN of the last move: expected {w.split()[-1]} got {g.split()[-1] if g.split() else ''}"
+                    self.report(
+                        "child-" + name,
+                        self.pos_cmd([m.uci()]) + " ; " + name,
+                        w,
+                        g,
+                        note,
+                    )
+
+    def illegal_candidates(self):
+        board = self.board
+        rng = self.aux
+        legal = oracle_legal(board)
+        legal_set = set(legal)
+        cands = []
+        # Pseudo-legal but illegal (pinned pieces, king into check, ...).
+        cands += [m.uci() for m in board.pseudo_legal_moves]
+        # Castling attempts in both notations.
+        cands += ["e1g1", "e1c1", "e8g8", "e8c8", "e1h1", "e1a1", "e8h8", "e8a8"]
+        # Promotion suffix variants.
+        for u in rng.sample(legal, min(len(legal), 6)):
+            if len(u) == 4:
+                cands += [u + rng.choice("qrbn"), u + "k", u + "p", u.upper(), u[2:] + u[:2]]
+            else:
+                cands += [u[:4], u[:4] + "k", u[:4] + "p", u[:4] + u[4].upper(), u + "q"]
+        # Diagonal pawn steps to empty squares (fake en passant) and
+        # arbitrary from/to pairs starting on own and enemy pieces.
+        for sq in board.pieces(chess.PAWN, board.turn):
+            f, r = chess.square_file(sq), chess.square_rank(sq)
+            r2 = r + (1 if board.turn else -1)
+            for f2 in (f - 1, f + 1):
+                if 0 <= f2 <= 7 and 0 <= r2 <= 7:
+                    cands.append(chess.SQUARE_NAMES[sq] + chess.square_name(chess.square(f2, r2)))
+            if 0 <= r + (2 if board.turn else -2) <= 7:
+                cands.append(chess.SQUARE_NAMES[sq] + chess.square_name(chess.square(f, r + (2 if board.turn else -2))))
+        occupied = list(chess.SquareSet(board.occupied))
+        for _ in range(12):
+            a = rng.choice(occupied) if rng.random() < 0.8 else rng.randrange(64)
+            b = rng.randrange(64)
+            cands.append(chess.SQUARE_NAMES[a] + chess.SQUARE_NAMES[b])
+        cands += ["0000", "a1a1", "e2", "e2e4e5", "i2i4", "e9e4", "e2-e4", "e2e", "Nf3", "O-O", "0-0", "--", "e7e8=q"]
+        out = []
+        for c in cands:
+            if c not in legal_set and c not in out and c.split() == [c]:
+                out.append(c)
+        rng.shuffle(out)
+        return out[: OPTS.illegal_per_check], legal
+
+    def check_illegal(self):
+        """Tokens that are not legal moves must be refused with exactly
+        `info string illegal move <tok>` and must end the move list."""
+        board = self.board
+        bad_list, legal = self.illegal_candidates()
+        want_fen = "fen " + board.fen()
+        for bad in bad_list:
+            tail = [bad]
+            if legal and self.aux.random() < 0.7:
+                tail.append(self.aux.choice(legal))  # must NOT be applied
+            cmd = self.pos_cmd(tail)
+            lines = ENG.batch([cmd, "fen"])
+            self.stats["illegal_checks"] += 1
+            want = ["info string illegal move " + bad, want_fen]
+            if lines != want:
+                accepted = len(lines) == 1 and lines[0].startswith("fen ")
+                self.report(
+                    "illegal-move-accepted" if accepted else "illegal-move-reply",
+                    cmd + " ; fen",
+                    want,
+                    lines,
+                    f"'{bad}' is not a legal move for python-chess here",
+                )
+
+    @staticmethod
+    def parse_info(line):
+        """Parses an `info depth ...` line into a dict (None if malformed)."""
+        toks = line.split()
+        out = {"pv": []}
+        i = 1
+        try:
+            while i < len(toks):
+                t = toks[i]
+                if t in ("depth", "nodes", "nps", "time", "seldepth", "multipv", "hashfull"):
+                    out[t] = int(toks[i + 1])
+                    i += 2
+                elif t == "score":
+                    out["score"] = (toks[i + 1], int(toks[i + 2]))
+                    i += 3
+                elif t == "pv":
+                    out["pv"] = toks[i + 1 :]
+                    break
+                else:
+                    return None
+        except (IndexError, ValueError):
+            return None
+        return out
+
+    @staticmethod
+    def strip_timing(lines):
+        out = []
+        for l in lines:
+            toks = l.split()
+            keep, skip = [], False
+            for t in toks:
+                if skip:
+                    skip = False
+                    continue
+                if t in ("nps", "time") and l.startswith("info depth"):
+                    skip = True
+                    continue
+                keep.append(t)
+            out.append(" ".join(keep))
+        return out
+
+    def check_search(self):
+        """bestmove / PV legality, node cap, mate-in-one, determinism."""
+        board = self.board
+        rng = self.aux
+        legal = oracle_legal(board)
+        r = rng.random()
+        node_cap = None
+        if r < 0.45:
+            go = f"go depth {rng.choice([1, 2, 2, 3])}"
+        else:
+            node_cap = rng.choice([1, 2, 3, 5, 8, 20, 64, 257, 1000, 1024, 1025, 3000, rng.randint(1, 4000)])
+            go = f"go nodes {node_cap}"
+        cmd = self.pos_cmd() + " ; " + go
+        runs = []
+        for _ in range(2):
+            ENG.batch([self.pos_cmd()])
+            runs.append(ENG.go(go))
+        self.stats["search_checks"] += 1
+        lines = runs[0]
+        if self.strip_timing(runs[0]) != self.strip_timing(runs[1]):
+            self.report("search-nondeterministic", cmd, self.strip_timing(runs[0])[-3:], self.strip_timing(runs[1])[-3:])
+        errors = [l for l in lines if l.startswith("info string") and ("error" in l or "illegal" in l)]
+        if errors:
+            self.report("search-internal-error", cmd, "no error notes", errors)
+        best = lines[-1].split()
+        best = best[1] if len(best) >= 2 else ""
+        infos = [l for l in lines if l.startswith("info depth")]
+        if not infos:
+            self.report("search-no-info", cmd, "at least one info line with nodes before bestmove", lines[-4:])
+            return
+        last_info_idx = max(i for i, l in enumerate(lines) if l.startswith("info"))
+        if not lines[last_info_idx].startswith("info depth"):
+            self.report("search-last-info", cmd, "the LAST info line before bestmove carries nodes", lines[-3:])
+        parsed = [self.parse_info(l) for l in infos]
+        if any(p is None or "nodes" not in p or "score" not in p or "depth" not in p for p in parsed):
+            self.report("search-info-format", cmd, "info depth D score cp|mate V nodes N nps X time T pv ...", infos[-2:])
+            return
+        final = parsed[-1]
+        nodes = [p["nodes"] for p in parsed]
+        if nodes != sorted(nodes):
+            self.report("search-nodes-not-monotonic", cmd, "non-decreasing node counts", nodes)
+        if node_cap is not None and final["nodes"] > node_cap:
+            self.report("search-node-cap", cmd, f"nodes <= {node_cap}", final["nodes"])
+        kind, value = final["score"]
+        if not legal:
+            if best not in ("0000", "(none)"):
+                self.report("search-bestmove", cmd, "bestmove 0000 (no legal move)", lines[-1])
+            if board.is_checkmate() and (kind, value) != ("mate", 0):
+                self.report("search-score", cmd, "score mate 0 (side to move is checkmated)", infos[-1])
+            if not board.is_checkmate() and kind != "cp":
+                self.report("search-score", cmd, "score cp <draw> (stalemate)", infos[-1])
+            return
+        if best not in legal:
+            self.report("search-bestmove", cmd, "a legal move: " + " ".join(legal), lines[-1])
+            return
+        # Every PV must be a legal line; the final PV starts with bestmove.
+        for p, raw in zip(parsed, infos):
+            b = board.copy(stack=False)
+            for k, u in enumerate(p["pv"]):
+                try:
+                    mv = chess.Move.from_uci(u)
+                except ValueError:
+                    mv = None
+                if mv is None or mv not in b.legal_moves:
+                    self.report("search-pv-illegal", cmd, f"legal PV (move #{k + 1} '{u}' is illegal)", raw)
+                    break
+                b.push(mv)
+        if final["pv"] and final["pv"][0] != best:
+            self.report("search-pv-bestmove", cmd, f"final pv starts with bestmove {best}", infos[-1])
+        if not final["pv"]:
+            self.report("search-pv-empty", cmd, "final info line with a pv", infos[-1])
+        # Mate in one (checkmate beats every draw rule, so this is exact).
+        mates = []
+        for m in board.legal_moves:
+            board.push(m)
+            if board.is_checkmate():
+                mates.append(m.uci())
+            board.pop()
+        self.stats["search_mate1_positions"] += bool(mates)
+        searched_all_root = final["depth"] >= 1
+        if mates and searched_all_root:
+            if (kind, value) != ("mate", 1) or best not in mates:
+                self.report("search-mate1-missed", cmd, f"score mate 1 and bestmove in {mates}", [infos[-1], lines[-1]])
+        if (kind, value) == ("mate", 1) and best not in mates:
+            self.report("search-mate1-wrong", cmd, f"no mate in one exists (mating moves: {mates})", [infos[-1], lines[-1]])
+        if kind == "mate" and value == 0:
+            self.report("search-score", cmd, "mate 0 only when the root is checkmated", infos[-1])
+        if kind == "mate" and value != 0:
+            full = 2 * value - 1 if value > 0 else -2 * value
+            pv = final["pv"]
+            if len(pv) > full:
+                self.report("search-mate-pv", cmd, f"pv of at most {full} plies for mate {value}", infos[-1])
+            elif len(pv) == full:
+                b = board.copy(stack=False)
+                try:
+                    for u in pv:
+                        b.push_uci(u)
+                    if not b.is_checkmate():
+                        self.report("search-mate-pv", cmd, f"pv of mate {value} ends in checkmate", infos[-1])
+                except ValueError:
+                    pass  # reported as search-pv-illegal above
+
+    def check_eval_mirror(self):
+        """Static evaluation must not depend on the colour: the mirrored
+        position evaluates to the same number for its side to move."""
+        board = self.board
+        mirror = board.mirror()
+        cmds = ["position fen " + board.fen(), "eval", "position fen " + mirror.fen(), "eval", "legal"]
+        lines = ENG.batch(cmds)
+        self.stats["eval_mirror_checks"] += 1
+        ok = len(lines) == 3 and lines[0].startswith("eval ") and lines[1].startswith("eval ")
+        if ok:
+            try:
+                a, b = int(lines[0][5:]), int(lines[1][5:])
+            except ValueError:
+                ok = False
+        if not ok:
+            self.report("eval-format", " ; ".join(cmds), "eval <int> twice", lines)
+            return
+        if a != b:
+            self.report("eval-asymmetric", " ; ".join(cmds), f"eval {a} for both", lines[:2], "colour-flipped position evaluates differently")
+        want_legal = ("legal " + " ".join(oracle_legal(mirror))).strip()
+        if lines[2] != want_legal:
+            self.report("legal", "position fen " + mirror.fen() + " ; legal", want_legal, lines[2], "mirrored position")
+
     # ----- driver -----
 
     def play(self):
@@ -836,6 +1148,16 @@ class Game:
                 perft_done += 1
             if self.rng.random() < OPTS.fen_reset_rate:
                 self.check_fen_reset()
+            if self.aux.random() < OPTS.children_rate:
+                self.check_children()
+            if self.aux.random() < OPTS.illegal_rate:
+                self.check_illegal()
+            if self.aux.random() < OPTS.search_rate or (
+                OPTS.search_rate > 0 and not any(board.legal_moves) and self.aux.random() < 0.25
+            ):
+                self.check_search()
+            if self.aux.random() < OPTS.eval_rate:
+                self.check_eval_mirror()
             if not any(board.legal_moves):
                 self.stats["ended_no_moves"] += 1
                 break
@@ -969,6 +1291,13 @@ def main():
     ap.add_argument("--perft-per-game", type=int, default=1, help="positions per game with perft 1..3")
     ap.add_argument("--perft-d3-limit", type=int, default=2500, help="skip depth 3 when perft(2) exceeds this")
     ap.add_argument("--fen-reset-rate", type=float, default=0.08)
+    ap.add_argument("--children-rate", type=float, default=0.03, help="per-ply rate of the all-children check")
+    ap.add_argument("--illegal-rate", type=float, default=0.04, help="per-ply rate of the illegal-move check")
+    ap.add_argument("--illegal-per-check", type=int, default=8)
+    ap.add_argument("--search-rate", type=float, default=0.015, help="per-ply rate of the search sanity check")
+    ap.add_argument("--eval-rate", type=float, default=0.02, help="per-ply rate of the eval mirror check")
+    ap.add_argument("--fuzz-fens", type=int, default=4000, help="mutated FENs in the static fuzz")
+    ap.add_argument("--no-static", action="store_true", help="skip the static checks")
     ap.add_argument("--timeout", type=float, default=60.0, help="seconds without engine output = hang")
     ap.add_argument("--max-examples", type=int, default=5, help="examples printed per mismatch class")
     ap.add_argument("--json", default=None, help="write every mismatch to this file")
