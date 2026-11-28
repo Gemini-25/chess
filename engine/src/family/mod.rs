@@ -1,0 +1,196 @@
+//! The family interface.
+//!
+//! A "family" is one way of choosing a move (alpha-beta, MCTS, ...). All
+//! families share the rules, move generation, UCI front end and budget
+//! handling of this crate and differ only in what happens between
+//! `SearchRequest` and `SearchResult`.
+//!
+//! Rules every family must follow so that league games are reproducible:
+//! * one node = one position entered by the search (every `make_move`);
+//! * `SearchResult::nodes` is the exact number of nodes used and never
+//!   exceeds `Limits::node_limit`;
+//! * when `Limits::node_limit` is set, the wall clock must not influence
+//!   anything (use `Deadline::from_limits`, which is `None` in that case);
+//! * randomness only from `EngineOptions::seed` (see `rng::SplitMix64`);
+//! * no floating point in move choice or reported scores, no iteration over
+//!   `HashMap`/`HashSet`;
+//! * `new_game` clears every table.
+
+pub mod baseline;
+
+use crate::limits::Limits;
+use crate::position::Position;
+use crate::profile::Profile;
+use crate::types::Move;
+
+/// Score of a mate at the root (a mate in `n` plies scores `MATE_SCORE - n`).
+pub const MATE_SCORE: i32 = 30_000;
+/// Largest search-tree height (plies from the root) any family may reach.
+pub const MAX_PLY: usize = 128;
+/// Scores beyond this bound are mate scores.
+pub const MATE_BOUND: i32 = MATE_SCORE - MAX_PLY as i32 - 1;
+
+/// A score from the side to move's point of view, as UCI reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Score {
+    /// Centipawns.
+    Cp(i32),
+    /// Mate in this many moves (negative: the side to move gets mated,
+    /// 0: the side to move is checkmated).
+    Mate(i32),
+}
+
+impl Score {
+    /// Converts an internal search value (mate = `MATE_SCORE - ply`).
+    pub fn from_internal(value: i32) -> Score {
+        if value > MATE_BOUND {
+            Score::Mate((MATE_SCORE - value + 1) / 2)
+        } else if value < -MATE_BOUND {
+            Score::Mate(-((MATE_SCORE + value) / 2))
+        } else {
+            Score::Cp(value)
+        }
+    }
+
+    /// UCI text: `cp 34` or `mate -2`.
+    pub fn to_uci(self) -> String {
+        match self {
+            Score::Cp(v) => format!("cp {v}"),
+            Score::Mate(n) => format!("mate {n}"),
+        }
+    }
+}
+
+/// Engine-wide options that every family receives (set through UCI).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineOptions {
+    /// `Hash` in MiB.
+    pub hash_mb: u32,
+    /// `NodeClock`: clock values of `go` are nodes, not milliseconds.
+    pub node_clock: bool,
+    /// `DrawScore`: value of a draw in centipawns from the engine's own
+    /// point of view (the side to move at the root).
+    pub draw_score: i32,
+    /// `Seed`: the only source of randomness a family may use.
+    pub seed: u64,
+}
+
+impl Default for EngineOptions {
+    fn default() -> EngineOptions {
+        EngineOptions {
+            hash_mb: 16,
+            node_clock: false,
+            draw_score: 0,
+            seed: 0,
+        }
+    }
+}
+
+/// Everything a family gets for one search.
+pub struct SearchRequest<'a> {
+    /// The position to search, including the game history since its base
+    /// position (needed for repetition detection).
+    pub position: &'a Position,
+    pub limits: &'a Limits,
+    pub profile: &'a Profile,
+    pub options: &'a EngineOptions,
+}
+
+/// Progress report during a search (one UCI `info` line).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchInfo {
+    pub depth: u32,
+    pub score: Score,
+    pub nodes: u64,
+    pub pv: Vec<Move>,
+}
+
+/// The answer of a family.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchResult {
+    /// `None` only when the position has no legal move.
+    pub best_move: Option<Move>,
+    pub score: Score,
+    pub pv: Vec<Move>,
+    /// Exact number of nodes used by this search.
+    pub nodes: u64,
+    pub depth: u32,
+    /// Free-form key/value pairs, printed as `info string <key>=<value>`.
+    /// Must be deterministic like everything else.
+    pub extras: Vec<(String, String)>,
+}
+
+/// The family's window to the outside world during a search.
+pub trait SearchMonitor {
+    /// True once the search must stop as soon as possible (UCI `stop`).
+    /// Families poll this regularly (the baseline: every 1024 nodes).
+    fn should_stop(&self) -> bool;
+
+    /// Reports progress.
+    fn on_info(&mut self, info: &SearchInfo);
+}
+
+/// A monitor that never stops the search and drops all reports.
+pub struct SilentMonitor;
+
+impl SearchMonitor for SilentMonitor {
+    fn should_stop(&self) -> bool {
+        false
+    }
+
+    fn on_info(&mut self, _info: &SearchInfo) {}
+}
+
+/// One way of choosing moves. A family object lives for the whole process
+/// (or until the profile changes) and may keep tables between searches.
+pub trait Family {
+    /// Family name as used in profiles (`{"family": "..."}`).
+    fn name(&self) -> &'static str;
+
+    /// Clears every table and all other state carried between searches.
+    /// Called on `ucinewgame` and whenever an option or the profile changes.
+    fn new_game(&mut self);
+
+    /// Searches `request.position` within `request.limits`.
+    fn search(&mut self, request: &SearchRequest<'_>, monitor: &mut dyn SearchMonitor)
+        -> SearchResult;
+}
+
+/// Names of all families compiled into this binary.
+pub const FAMILY_NAMES: &[&str] = &[baseline::NAME];
+
+/// Creates a family by name.
+pub fn create(name: &str) -> Option<Box<dyn Family>> {
+    match name {
+        baseline::NAME => Some(Box::new(baseline::Baseline::new())),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mate_score_conversion() {
+        assert_eq!(Score::from_internal(MATE_SCORE - 1), Score::Mate(1));
+        assert_eq!(Score::from_internal(MATE_SCORE - 2), Score::Mate(1));
+        assert_eq!(Score::from_internal(MATE_SCORE - 3), Score::Mate(2));
+        assert_eq!(Score::from_internal(-MATE_SCORE), Score::Mate(0));
+        assert_eq!(Score::from_internal(-MATE_SCORE + 2), Score::Mate(-1));
+        assert_eq!(Score::from_internal(-MATE_SCORE + 4), Score::Mate(-2));
+        assert_eq!(Score::from_internal(123), Score::Cp(123));
+        assert_eq!(Score::from_internal(-20_000), Score::Cp(-20_000));
+        assert_eq!(Score::Mate(-3).to_uci(), "mate -3");
+        assert_eq!(Score::Cp(-15).to_uci(), "cp -15");
+    }
+
+    #[test]
+    fn registry() {
+        for name in FAMILY_NAMES {
+            let fam = create(name);
+            assert_eq!(fam.map(|f| f.name()), Some(*name));
+        }
+        assert!(create("no-such-family").is_none());
+    }
+}

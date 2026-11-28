@@ -1,0 +1,29 @@
+[package]
+name = "cec-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Chess Engine Championship: shared engine core (rules, move generation, UCI, node-budget clock)"
+publish = false
+
+[lib]
+name = "cec_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cec-engine"
+path = "src/main.rs"
+
+# Deliberately empty: the engine uses the standard library only.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+overflow-checks = true
+debug = false
+panic = "unwind"
+
+[profile.dev]
+opt-level = 1
+overflow-checks = true
