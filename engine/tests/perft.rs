@@ -86,7 +86,7 @@ fn perft_depth_zero_is_one() {
 fn divide_sums_to_perft_and_is_sorted() {
     for (fen, counts) in POSITIONS.iter() {
         let mut pos = Position::from_fen(fen).unwrap();
-        let rows = divide(&mut pos, 3, &|| false).expect("not aborted");
+        let rows = divide(&mut pos, 3, &|_| false).expect("not aborted");
         assert_eq!(rows.len() as u64, counts[0]);
         assert_eq!(rows.iter().map(|r| r.1).sum::<u64>(), counts[2]);
         let names: Vec<String> = rows.iter().map(|r| r.0.to_uci()).collect();
@@ -99,12 +99,47 @@ fn divide_sums_to_perft_and_is_sorted() {
 #[test]
 fn abortable_perft() {
     let mut pos = Position::startpos();
-    assert_eq!(perft_abortable(&mut pos, 4, &|| false), Some(197_281));
-    assert_eq!(perft_abortable(&mut pos, 4, &|| true), None);
+    let mut counted = 0;
+    assert_eq!(perft_abortable(&mut pos, 4, &mut counted, &|_| false), Some(197_281));
+    assert_eq!(counted, 197_281);
+    assert_eq!(perft_abortable(&mut pos, 4, &mut 0, &|_| true), None);
     // The position is restored even after an abort.
     assert_eq!(pos.to_fen(), cec_engine::START_FEN);
-    assert!(divide(&mut pos, 5, &|| true).is_none());
+    assert!(divide(&mut pos, 5, &|_| true).is_none());
     assert_eq!(pos.to_fen(), cec_engine::START_FEN);
+}
+
+#[test]
+fn abortable_perft_reports_its_progress() {
+    // The callback sees the leaf nodes counted so far, never decreasing and
+    // never more than the total, and the sequence is the same on every run:
+    // a bound on that number therefore cuts a perft deterministically.
+    let trace = |limit: u64| -> (Option<u64>, Vec<u64>) {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let mut pos = Position::startpos();
+        let total = divide(&mut pos, 5, &|counted| {
+            seen.borrow_mut().push(counted);
+            counted >= limit
+        })
+        .map(|rows| rows.iter().map(|r| r.1).sum());
+        assert_eq!(pos.to_fen(), cec_engine::START_FEN);
+        (total, seen.into_inner())
+    };
+    let (total, seen) = trace(u64::MAX);
+    assert_eq!(total, Some(4_865_609));
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]));
+    assert!(seen.iter().all(|&c| c <= 4_865_609));
+    assert!(seen.len() > 400, "polled {} times", seen.len());
+
+    let (total, cut) = trace(1_000_000);
+    assert_eq!(total, None);
+    // Aborted at the first poll at or above the limit, and reproducibly so.
+    let last = *cut.last().unwrap();
+    assert!(last >= 1_000_000 && cut[..cut.len() - 1].iter().all(|&c| c < 1_000_000));
+    assert_eq!(cut, seen[..cut.len()]);
+    assert_eq!(trace(1_000_000).1, cut);
+    // A limit the perft never reaches does not abort it.
+    assert_eq!(trace(4_865_609 + 1).0, Some(4_865_609));
 }
 
 #[test]

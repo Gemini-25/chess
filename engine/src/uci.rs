@@ -3,11 +3,14 @@
 //! Threading model: the main thread only reads stdin and forwards complete
 //! lines to one worker thread, which owns the `Engine` and executes commands
 //! strictly in input order (searches included, so the search itself is
-//! single-threaded). Every input line gets a sequence number. `stop`/`quit`
-//! are additionally recorded by the reader the moment they are read, and a
-//! running search stops when a stop was read AFTER its own `go` line. This is
-//! free of races: a `stop` sent before a `go` can never cancel that `go`, and
-//! a `stop` sent after it can never be missed.
+//! single-threaded). Every input line gets a sequence number.
+//!
+//! `stop` is recorded by the reader the moment it is read and is addressed
+//! to exactly one command: the latest `go`/`perft` line read before it, if
+//! that command has not finished yet. This is free of races and follows the
+//! input order: a `stop` can neither be missed by the search it was sent
+//! for, nor cancel a search that is sent later, nor cancel an earlier one
+//! that is still waiting in the queue.
 //!
 //! `isready` is normally answered by the worker, in input order, so it can
 //! be used as a synchronisation barrier. Only while a `go`/`perft` is pending
@@ -15,25 +18,38 @@
 //! `readyok` during a search); the busy state ends just before the final
 //! line of that command is written.
 //!
-//! End of input (stdin closed without `quit`): queued commands still run;
-//! searches that are bounded by nodes, depth or time run to completion, only
-//! unbounded ones (`go infinite`, plain `go`) are stopped. This makes piping
-//! a script into the engine deterministic.
+//! End of input: `quit` and end of file both end the input, and neither
+//! throws away what was read before: those commands are still executed in
+//! order, so a piped script gives the same answers with or without a final
+//! `quit`. From that moment on nobody can send `stop` any more, so the
+//! engine bounds the remaining work itself, by node counts and never by
+//! wall time (the same script therefore prints the same output every run):
+//! * a search that could use more than `SEARCH_NODES_AFTER_INPUT_END` nodes
+//!   is cut at that count (a search with a smaller node limit is never
+//!   touched, so node-budget games are unaffected);
+//! * a perft is aborted once it has counted `PERFT_NODES_AFTER_QUIT` leaf
+//!   nodes after `quit` (which asks the engine to leave soon), or
+//!   `PERFT_NODES_AFTER_EOF` after a plain end of file (enough for every
+//!   depth of the standard perft suite that the test suite uses).
+//!
+//! A failed write to the output means nobody is listening: everything stops
+//! at once and the worker ends.
 //!
 //! Extensions (one reply line starting with the keyword, except `d`/`perft`):
 //! `d`, `fen`, `legal`, `status`, `san`, `perft N` / `go perft N`, `eval`.
 
+use std::cell::Cell;
 use std::io::{BufRead, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::eval::evaluate;
 use crate::family::{
     self, EngineOptions, Family, Score, SearchInfo, SearchMonitor, SearchRequest, SearchResult,
 };
-use crate::limits::{limits_from_go, GoParams, MAX_CLOCK_VALUE};
+use crate::limits::{plan_go, GoParams, MAX_CLOCK_VALUE};
 use crate::perft::{divide, MAX_PERFT_DEPTH};
 use crate::position::Position;
 use crate::profile::Profile;
@@ -57,15 +73,45 @@ pub const HASH_MAX: i64 = 1024;
 pub const DRAW_SCORE_MIN: i64 = -10_000;
 pub const DRAW_SCORE_MAX: i64 = 10_000;
 
+/// Node bound for a search that is still running or queued when the input
+/// has ended (end of file or `quit`); see the module documentation.
+pub const SEARCH_NODES_AFTER_INPUT_END: u64 = 1 << 20;
+
+/// Leaf-node bound for a perft that is still running or queued when `quit`
+/// has been read; see the module documentation.
+pub const PERFT_NODES_AFTER_QUIT: u64 = 1 << 26;
+
+/// Leaf-node bound for a perft that is still running or queued when the
+/// input has reached its end without `quit`.
+pub const PERFT_NODES_AFTER_EOF: u64 = 1 << 28;
+
+/// Whether, and how, the input has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputEnd {
+    /// More input may come.
+    Open,
+    /// End of file without `quit`.
+    Eof,
+    /// `quit` was read.
+    Quit,
+}
+
 /// State shared between the stdin reader and the worker thread.
 #[derive(Default)]
 pub struct Shared {
-    /// Sequence number of the latest `stop`/`quit` line read (0 = none).
-    stop_seq: AtomicU64,
+    /// Sequence number of the latest `go`/`perft` line read (0 = none).
+    latest_job: AtomicU64,
     /// Sequence number of the last line the worker finished.
     done_seq: AtomicU64,
-    /// Set when stdin reached end of file.
-    eof: AtomicBool,
+    /// `go`/`perft` lines a `stop` was addressed to and that are not
+    /// finished yet (sequence numbers; at most a handful).
+    stopped: Mutex<Vec<u64>>,
+    /// Length of `stopped`, so that a search can poll without locking.
+    stopped_len: AtomicUsize,
+    /// How the input has ended (an `InputEnd` as a number; 0 = still open).
+    input_end: AtomicU8,
+    /// Set when a write to the output failed.
+    output_lost: AtomicBool,
 }
 
 impl Shared {
@@ -73,13 +119,68 @@ impl Shared {
         Shared::default()
     }
 
-    /// Records a stop request read at input line `seq`.
-    pub fn request_stop(&self, seq: u64) {
-        self.stop_seq.fetch_max(seq, Ordering::SeqCst);
+    fn stopped_jobs(&self) -> MutexGuard<'_, Vec<u64>> {
+        match self.stopped.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
     }
 
-    pub fn signal_eof(&self) {
-        self.eof.store(true, Ordering::SeqCst);
+    /// Reader: input line `seq` is a `go` or `perft` command.
+    pub fn note_job(&self, seq: u64) {
+        self.latest_job.fetch_max(seq, Ordering::SeqCst);
+    }
+
+    /// Reader: a `stop` line was read. It is addressed to the latest
+    /// `go`/`perft` read so far, unless that command has already finished
+    /// (then there is nothing to stop).
+    pub fn request_stop(&self) {
+        let mut stopped = self.stopped_jobs();
+        let job = self.latest_job.load(Ordering::SeqCst);
+        if job > self.done_seq.load(Ordering::SeqCst) && !stopped.contains(&job) {
+            stopped.push(job);
+            self.stopped_len.store(stopped.len(), Ordering::SeqCst);
+        }
+    }
+
+    /// Was a `stop` addressed to the `go`/`perft` at input line `seq`?
+    pub fn stop_requested_for(&self, seq: u64) -> bool {
+        if self.stopped_len.load(Ordering::Relaxed) == 0 {
+            return false;
+        }
+        self.stopped_jobs().contains(&seq)
+    }
+
+    /// Reader: the input has ended, by `quit` or by end of file. Only the
+    /// first call counts.
+    pub fn end_input(&self, how: InputEnd) {
+        let code = match how {
+            InputEnd::Open => return,
+            InputEnd::Eof => 1,
+            InputEnd::Quit => 2,
+        };
+        let _ = self.input_end.compare_exchange(0, code, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    pub fn input_end(&self) -> InputEnd {
+        match self.input_end.load(Ordering::Relaxed) {
+            0 => InputEnd::Open,
+            1 => InputEnd::Eof,
+            _ => InputEnd::Quit,
+        }
+    }
+
+    pub fn input_ended(&self) -> bool {
+        self.input_end() != InputEnd::Open
+    }
+
+    /// A write to the output failed: nobody can read the answers any more.
+    pub fn lose_output(&self) {
+        self.output_lost.store(true, Ordering::SeqCst);
+    }
+
+    pub fn output_lost(&self) -> bool {
+        self.output_lost.load(Ordering::Relaxed)
     }
 
     /// Marks input line `seq` as finished. For `go`/`perft` this is called
@@ -88,21 +189,17 @@ impl Shared {
     /// answer from the worker, in input order, and not from the reader's
     /// "engine is busy" shortcut.
     pub fn mark_finished(&self, seq: u64) {
-        self.done_seq.fetch_max(seq, Ordering::SeqCst);
+        // Under the lock, so that a concurrent `request_stop` either sees
+        // the command as finished or has its entry removed right here.
+        let mut stopped = self.stopped_jobs();
+        let done = self.done_seq.fetch_max(seq, Ordering::SeqCst).max(seq);
+        stopped.retain(|&job| job > done);
+        self.stopped_len.store(stopped.len(), Ordering::SeqCst);
     }
 
     /// Sequence number of the last finished input line.
     pub fn finished_seq(&self) -> u64 {
         self.done_seq.load(Ordering::SeqCst)
-    }
-
-    /// Was a stop read after input line `seq`?
-    pub fn stop_requested_after(&self, seq: u64) -> bool {
-        self.stop_seq.load(Ordering::Relaxed) > seq
-    }
-
-    pub fn eof(&self) -> bool {
-        self.eof.load(Ordering::Relaxed)
     }
 }
 
@@ -148,14 +245,14 @@ impl Write for CaptureBuffer {
     }
 }
 
-/// Writes one line and flushes. Output errors (closed pipe) are ignored: the
-/// engine then simply runs until its input ends.
-fn write_line(out: &mut dyn Write, line: &str) {
+/// Writes one line and flushes. Returns false when the output is gone
+/// (closed pipe); the caller reports that with `Shared::lose_output`.
+#[must_use]
+fn write_line(out: &mut dyn Write, line: &str) -> bool {
     let mut buf = String::with_capacity(line.len() + 1);
     buf.push_str(line);
     buf.push('\n');
-    let _ = out.write_all(buf.as_bytes());
-    let _ = out.flush();
+    out.write_all(buf.as_bytes()).is_ok() && out.flush().is_ok()
 }
 
 /// Makes arbitrary input safe to echo in an `info string` line.
@@ -236,18 +333,35 @@ struct UciMonitor<'a> {
     out: &'a mut dyn Write,
     shared: &'a Shared,
     seq: u64,
-    unbounded: bool,
+    /// The search's own node limit (`u64::MAX` when it has none).
+    node_limit: u64,
     start: Instant,
+    /// Set when the search was cut because the input had ended.
+    cut_after_input_end: Cell<bool>,
 }
 
 impl SearchMonitor for UciMonitor<'_> {
-    fn should_stop(&self) -> bool {
-        self.shared.stop_requested_after(self.seq) || (self.unbounded && self.shared.eof())
+    fn should_stop(&self, nodes: u64) -> bool {
+        if self.shared.stop_requested_for(self.seq) || self.shared.output_lost() {
+            return true;
+        }
+        // A search whose own node limit is within the bound is left alone:
+        // it ends by itself, at the same node as with the input still open.
+        if self.node_limit > SEARCH_NODES_AFTER_INPUT_END
+            && nodes >= SEARCH_NODES_AFTER_INPUT_END
+            && self.shared.input_ended()
+        {
+            self.cut_after_input_end.set(true);
+            return true;
+        }
+        false
     }
 
     fn on_info(&mut self, info: &SearchInfo) {
         let line = format_info(info.depth, info.score, info.nodes, self.start.elapsed(), &info.pv);
-        write_line(self.out, &line);
+        if !write_line(self.out, &line) {
+            self.shared.lose_output();
+        }
     }
 }
 
@@ -309,7 +423,9 @@ impl Engine {
     }
 
     fn say(&mut self, line: &str) {
-        write_line(&mut *self.out, line);
+        if !write_line(&mut *self.out, line) {
+            self.shared.lose_output();
+        }
     }
 
     /// Executes one input line. `seq` is the line's sequence number (strictly
@@ -623,9 +739,28 @@ impl Engine {
             depth.max(0) as u32
         };
         let mut pos = self.pos.clone();
-        let shared = Arc::clone(&self.shared);
-        let abort = move || shared.stop_requested_after(seq);
-        let outcome = divide(&mut pos, depth, &abort);
+        // Set to the bound that was hit when the perft is cut because the
+        // input has ended.
+        let cut_after_input_end: Cell<Option<(u64, &str)>> = Cell::new(None);
+        let outcome = {
+            let shared: &Shared = &self.shared;
+            let abort = |counted: u64| {
+                if shared.stop_requested_for(seq) || shared.output_lost() {
+                    return true;
+                }
+                let bound = match shared.input_end() {
+                    InputEnd::Open => return false,
+                    InputEnd::Eof => (PERFT_NODES_AFTER_EOF, "the end of input"),
+                    InputEnd::Quit => (PERFT_NODES_AFTER_QUIT, "quit"),
+                };
+                if counted >= bound.0 {
+                    cut_after_input_end.set(Some(bound));
+                    return true;
+                }
+                false
+            };
+            divide(&mut pos, depth, &abort)
+        };
         self.shared.mark_finished(seq);
         match outcome {
             Some(rows) => {
@@ -638,7 +773,12 @@ impl Engine {
                 text.push_str(&format!("\nNodes searched: {total}"));
                 self.say(&text);
             }
-            None => self.say("info string perft aborted"),
+            None => match cut_after_input_end.get() {
+                Some((limit, after)) => self.say(&format!(
+                    "info string perft aborted: input ended (limit {limit} nodes after {after})"
+                )),
+                None => self.say("info string perft aborted"),
+            },
         }
     }
 
@@ -676,7 +816,7 @@ impl Engine {
                         "nodes" => go.nodes = Some(value),
                         "movetime" => go.movetime = Some(value),
                         "perft" => go.perft = Some(value),
-                        _ => notes.push("go: 'mate' is not supported; ignored".to_string()),
+                        _ => go.mate = Some(value),
                     }
                 }
                 "searchmoves" => {
@@ -720,21 +860,22 @@ impl Engine {
         }
 
         self.awaiting_bestmove = true;
-        let limits = limits_from_go(&go, self.pos.side_to_move(), self.options.node_clock);
-        if self.options.node_clock && go.movetime.is_some() {
-            self.say("info string go: movetime is ignored while NodeClock is on");
+        let plan = plan_go(&go, self.pos.side_to_move(), self.options.node_clock);
+        for note in &plan.notes {
+            self.say(&format!("info string {note}"));
         }
-        let unbounded = limits.is_unbounded(go.depth.is_some());
+        let limits = plan.limits;
         let legal = self.pos.legal_moves();
         let start = Instant::now();
 
-        let outcome = {
+        let (outcome, cut_after_input_end) = {
             let mut monitor = UciMonitor {
                 out: &mut *self.out,
                 shared: &self.shared,
                 seq,
-                unbounded,
+                node_limit: limits.node_limit.unwrap_or(u64::MAX),
                 start,
+                cut_after_input_end: Cell::new(false),
             };
             let request = SearchRequest {
                 position: &self.pos,
@@ -743,7 +884,8 @@ impl Engine {
                 options: &self.options,
             };
             let family = &mut self.family;
-            catch_unwind(AssertUnwindSafe(|| family.search(&request, &mut monitor)))
+            let outcome = catch_unwind(AssertUnwindSafe(|| family.search(&request, &mut monitor)));
+            (outcome, monitor.cut_after_input_end.get())
         };
         let elapsed = start.elapsed();
 
@@ -779,6 +921,11 @@ impl Engine {
                 ));
             }
         }
+        if cut_after_input_end {
+            self.say(&format!(
+                "info string input ended: search limited to {SEARCH_NODES_AFTER_INPUT_END} nodes"
+            ));
+        }
         for (key, value) in &result.extras {
             self.say(&format!("info string {}={}", sanitize(key), sanitize(value)));
         }
@@ -787,8 +934,12 @@ impl Engine {
         self.say(&summary);
 
         if limits.infinite {
-            // UCI: in infinite mode the move is only sent after `stop`.
-            while !(self.shared.stop_requested_after(seq) || self.shared.eof()) {
+            // UCI: in infinite mode the move is only sent after `stop` (or
+            // when no `stop` can come any more).
+            while !(self.shared.stop_requested_for(seq)
+                || self.shared.input_ended()
+                || self.shared.output_lost())
+            {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
@@ -872,7 +1023,7 @@ where
             while let Ok((seq, line)) = rx.recv() {
                 let flow = engine.handle_line(seq, &line);
                 worker_shared.mark_finished(seq);
-                if flow == Flow::Quit {
+                if flow == Flow::Quit || worker_shared.output_lost() {
                     break;
                 }
             }
@@ -889,28 +1040,37 @@ where
     loop {
         match read_line_limited(&mut input, MAX_LINE_BYTES) {
             LineRead::Eof => {
-                shared.signal_eof();
+                shared.end_input(InputEnd::Eof);
                 break;
             }
             LineRead::TooLong => {
-                write_line(&mut reader_out, "info string input line too long; ignored");
+                if !write_line(&mut reader_out, "info string input line too long; ignored") {
+                    shared.lose_output();
+                }
             }
             LineRead::Line(text) => {
                 seq += 1;
                 match command_word(&text) {
-                    Some("stop") => shared.request_stop(seq),
+                    Some("stop") => shared.request_stop(),
                     Some("quit") => {
-                        shared.request_stop(seq);
+                        // The explicit end of the input: commands read so
+                        // far are still executed (see the module docs).
+                        shared.end_input(InputEnd::Quit);
                         let _ = tx.send((seq, text));
                         break;
                     }
                     // UCI: `isready` must be answered at once even while
                     // the engine is searching.
                     Some("isready") if busy_seq > shared.finished_seq() => {
-                        write_line(&mut reader_out, "readyok");
+                        if !write_line(&mut reader_out, "readyok") {
+                            shared.lose_output();
+                        }
                         continue;
                     }
-                    Some("go") | Some("perft") => busy_seq = seq,
+                    Some("go") | Some("perft") => {
+                        busy_seq = seq;
+                        shared.note_job(seq);
+                    }
                     _ => {}
                 }
                 if tx.send((seq, text)).is_err() {

@@ -27,13 +27,23 @@ pub fn perft(pos: &mut Position, depth: u32) -> u64 {
     nodes
 }
 
-/// Like `perft`, but gives up (returns `None`) once `abort()` is true.
-/// The callback is polled only at nodes with at least 3 plies left.
-pub fn perft_abortable(pos: &mut Position, depth: u32, abort: &dyn Fn() -> bool) -> Option<u64> {
+/// Like `perft`, but gives up (returns `None`) once `abort` is true. The
+/// callback receives the number of leaf nodes counted so far (`counted`,
+/// which the caller starts at 0 and this function keeps up to date) and is
+/// polled only at nodes with at least 3 plies left, i.e. at moments that
+/// depend on nothing but the position and the depth.
+pub fn perft_abortable(
+    pos: &mut Position,
+    depth: u32,
+    counted: &mut u64,
+    abort: &dyn Fn(u64) -> bool,
+) -> Option<u64> {
     if depth < 3 {
-        return Some(perft(pos, depth));
+        let nodes = perft(pos, depth);
+        *counted += nodes;
+        return Some(nodes);
     }
-    if abort() {
+    if abort(*counted) {
         return None;
     }
     let mut list = MoveList::new();
@@ -41,27 +51,29 @@ pub fn perft_abortable(pos: &mut Position, depth: u32, abort: &dyn Fn() -> bool)
     let mut nodes = 0u64;
     for &m in list.iter() {
         pos.make_move(m);
-        let sub = perft_abortable(pos, depth - 1, abort);
+        let sub = perft_abortable(pos, depth - 1, counted, abort);
         pos.unmake_move();
         nodes += sub?;
     }
     Some(nodes)
 }
 
-/// perft split by root move, sorted by UCI move text. `None` when aborted.
+/// perft split by root move, sorted by UCI move text. `None` when aborted;
+/// `abort` is called with the number of leaf nodes counted so far.
 pub fn divide(
     pos: &mut Position,
     depth: u32,
-    abort: &dyn Fn() -> bool,
+    abort: &dyn Fn(u64) -> bool,
 ) -> Option<Vec<(Move, u64)>> {
     let mut out: Vec<(Move, u64)> = Vec::new();
     if depth == 0 {
         return Some(out);
     }
+    let mut counted = 0u64;
     let list = pos.legal_moves();
     for &m in list.iter() {
         pos.make_move(m);
-        let sub = perft_abortable(pos, depth - 1, abort);
+        let sub = perft_abortable(pos, depth - 1, &mut counted, abort);
         pos.unmake_move();
         out.push((m, sub?));
     }

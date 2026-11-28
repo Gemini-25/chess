@@ -265,6 +265,214 @@ fn end_of_input_stops_an_unbounded_search() {
     assert!(out.last().map(|l| is_bestmove(l)).unwrap_or(false), "{out:?}");
 }
 
+/// Runs a whole script (stdin closed afterwards) and returns the output
+/// without the wall-clock fields.
+fn run_script(script: &[u8]) -> Vec<String> {
+    let mut p = Proc::spawn();
+    p.write(script);
+    p.close_stdin();
+    let out = p.read_to_end();
+    assert!(p.wait_exit().success());
+    strip_volatile(&out)
+}
+
+#[test]
+fn quit_does_not_throw_away_the_commands_before_it() {
+    // Regression: `quit` used to act as `stop`, so a script ending in
+    // `quit` printed "perft aborted" and a 0-node bestmove (or, depending
+    // on thread timing, the real answer).
+    let body = "position startpos\ngo nodes 200000\nperft 5\nstatus\n";
+    let with_quit = run_script(format!("{body}quit\nfen\n").as_bytes());
+    let info = with_quit
+        .iter()
+        .rfind(|l| l.starts_with("info depth"))
+        .expect("info line");
+    assert!(info.starts_with("info depth 5 ") && info.contains(" nodes 200000 "), "{info}");
+    assert!(with_quit.iter().any(|l| l == "info string stop=nodes"));
+    assert!(with_quit.iter().any(|l| l == "Nodes searched: 4865609"), "{with_quit:?}");
+    assert_eq!(with_quit.last().map(String::as_str), Some("status ongoing"));
+    // The same script ended by end of file gives the same output, and so
+    // does every further run.
+    assert_eq!(with_quit, run_script(body.as_bytes()));
+    for _ in 0..5 {
+        assert_eq!(with_quit, run_script(format!("{body}quit\n").as_bytes()));
+    }
+}
+
+#[test]
+fn after_the_input_has_ended_endless_commands_are_cut_by_node_count() {
+    // Regression: after end of file `go depth 60` and `perft 10` ran for
+    // ever (nobody can send `stop` any more).
+    for tail in ["", "quit\n"] {
+        let script = format!("position startpos\ngo depth 60\nfen\n{tail}");
+        let out = run_script(script.as_bytes());
+        let best = out.iter().position(|l| is_bestmove(l)).expect("bestmove");
+        assert!(out[best - 1].contains(" nodes 1048576 "), "{:?}", &out[best - 1]);
+        assert!(out
+            .iter()
+            .any(|l| l == "info string input ended: search limited to 1048576 nodes"));
+        assert!(out[best + 1].starts_with("fen "));
+        // A node count, not a time limit: every run prints the same.
+        assert_eq!(out, run_script(script.as_bytes()), "tail {tail:?}");
+    }
+    // An infinite search is cut the same way; a search within the bound
+    // (here by its own node limit) is never touched.
+    let out = run_script(b"go infinite\ngo nodes 1048576\ngo nodes 1048577\n");
+    let infos: Vec<&String> = out
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| out.get(i + 1).map(|l| is_bestmove(l)).unwrap_or(false))
+        .map(|(_, l)| l)
+        .collect();
+    assert_eq!(infos.len(), 3, "{out:?}");
+    assert!(infos.iter().all(|l| l.contains(" nodes 1048576 ")), "{infos:?}");
+    let stops: Vec<&String> = out.iter().filter(|l| l.starts_with("info string stop=")).collect();
+    assert_eq!(stops, ["info string stop=stop", "info string stop=nodes", "info string stop=stop"]);
+
+    // perft: the bound after a plain end of file lets the deepest listed
+    // test depth through (Kiwipete depth 5), the smaller one after `quit`
+    // does not; perft 10 is cut either way.
+    let kiwi = "position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\n";
+    let out = run_script(format!("{kiwi}perft 5\nposition startpos\nperft 10\n").as_bytes());
+    assert!(out.iter().any(|l| l == "Nodes searched: 193690690"), "{:?}", out.last());
+    assert_eq!(
+        out.last().map(String::as_str),
+        Some("info string perft aborted: input ended (limit 268435456 nodes after the end of input)")
+    );
+    let out = run_script(format!("{kiwi}perft 5\nperft 4\nquit\n").as_bytes());
+    assert_eq!(
+        out.first().map(String::as_str),
+        Some("info string perft aborted: input ended (limit 67108864 nodes after quit)")
+    );
+    assert_eq!(out.last().map(String::as_str), Some("Nodes searched: 4085603"));
+}
+
+#[test]
+fn quit_ends_long_bounded_searches_promptly() {
+    for cmd in ["go depth 60", "go nodes 100000000000", "go movetime 3600000", "perft 10"] {
+        let mut p = Proc::spawn();
+        p.send(cmd);
+        thread::sleep(Duration::from_millis(50));
+        let sent = Instant::now();
+        p.send("quit");
+        assert!(p.wait_exit().success(), "{cmd}");
+        assert!(sent.elapsed() < Duration::from_secs(5), "{cmd}: {:?}", sent.elapsed());
+    }
+}
+
+#[test]
+fn stop_cancels_only_the_search_it_was_sent_for() {
+    // Regression: a `stop` cancelled every earlier go/perft still in the
+    // queue, so the first search here answered with 0 nodes.
+    let mut p = Proc::spawn();
+    p.write(
+        b"position startpos\ngo nodes 300000\nperft 4\n\
+          position startpos moves e2e4\ngo infinite\nstop\n",
+    );
+    let first = p.read_until(is_bestmove);
+    assert!(first[first.len() - 2].contains(" nodes 300000 "), "{first:?}");
+    assert!(first.iter().any(|l| l == "info string stop=nodes"));
+    let perft = p.read_until(|l| l.starts_with("Nodes searched") || l.contains("aborted"));
+    assert_eq!(perft.last().map(String::as_str), Some("Nodes searched: 197281"));
+    let second = p.read_until(is_bestmove);
+    assert!(second.iter().any(|l| l == "info string stop=stop"), "{second:?}");
+    // A stop with nothing running is harmless, and the next search is not
+    // affected by the earlier one.
+    p.send("stop");
+    p.send("go nodes 5000");
+    let third = p.read_until(is_bestmove);
+    assert!(third[third.len() - 2].contains(" nodes 5000 "), "{third:?}");
+    p.send("quit");
+    assert!(p.wait_exit().success());
+}
+
+#[test]
+fn a_go_without_a_usable_limit_answers_by_itself() {
+    // Regression: these searched until `stop` (NodeClock: outside any node
+    // budget; wall clock: until the flag fell).
+    let mut p = Proc::spawn();
+    p.send("setoption name NodeClock value true");
+    for cmd in ["go movetime 50", "go btime 5000 binc 10", "go", "go winc 10 movestogo 3"] {
+        p.send(cmd);
+        let out = p.read_until(is_bestmove);
+        assert!(
+            out.iter().any(|l| l.starts_with("info string go: no node budget")),
+            "{cmd}: {out:?}"
+        );
+        assert!(out[out.len() - 2].contains(" nodes 0 "), "{cmd}: {out:?}");
+        assert_eq!(out.last().map(String::len), Some("bestmove e2e4".len()), "{cmd}");
+    }
+    // Explicit deterministic bounds still work without a clock.
+    p.send("go depth 3");
+    let out = p.read_until(is_bestmove);
+    assert!(out[out.len() - 2].starts_with("info depth 3 "), "{out:?}");
+    p.send("go mate 1");
+    let out = p.read_until(is_bestmove);
+    assert!(out.iter().any(|l| l == "info string go: mate 1 is searched as depth 2"));
+    assert!(out[out.len() - 2].starts_with("info depth 2 "), "{out:?}");
+
+    p.send("setoption name NodeClock value false");
+    for cmd in ["go btime 1000 binc 10", "go btime 1000 movestogo 10", "go winc 500"] {
+        let sent = Instant::now();
+        p.send(cmd);
+        let out = p.read_until(is_bestmove);
+        assert!(sent.elapsed() < Duration::from_secs(5), "{cmd}");
+        assert!(
+            out.iter().any(|l| l.starts_with("info string go: no clock for the side to move")),
+            "{cmd}: {out:?}"
+        );
+    }
+    p.send("go mate 2");
+    let out = p.read_until(is_bestmove);
+    assert!(out[out.len() - 2].starts_with("info depth 4 "), "{out:?}");
+    // A go without any limit stays the UCI "search until stop".
+    p.send("go");
+    assert!(p.next_line(Duration::from_millis(50)).is_some());
+    thread::sleep(Duration::from_millis(100));
+    p.send("stop");
+    let out = p.read_until(is_bestmove);
+    assert!(out.iter().any(|l| l == "info string stop=stop"), "{out:?}");
+    p.send("quit");
+    assert!(p.wait_exit().success());
+}
+
+#[test]
+fn a_closed_output_ends_everything() {
+    // The reader of our output is gone: nothing may keep running, whatever
+    // was asked for, and the process leaves as soon as its input ends.
+    for script in [&b"go infinite\n"[..], b"go depth 60\nperft 10\ngo movetime 3600000\n"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cec-engine"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("engine binary starts");
+        drop(child.stdout.take());
+        let mut stdin = child.stdin.take().expect("stdin pipe");
+        stdin.write_all(script).expect("write");
+        stdin.flush().expect("flush");
+        // Long enough for the first failed write to be noticed.
+        thread::sleep(Duration::from_millis(300));
+        drop(stdin);
+        let deadline = Instant::now() + TIMEOUT;
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                break status;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("engine kept running without an output");
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(status.success());
+        let mut err = String::new();
+        use std::io::Read;
+        child.stderr.take().expect("stderr").read_to_string(&mut err).expect("read");
+        assert_eq!(err, "");
+    }
+}
+
 #[test]
 fn two_processes_give_identical_output() {
     let script = b"setoption name NodeClock value true\n\

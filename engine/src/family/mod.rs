@@ -122,9 +122,15 @@ pub struct SearchResult {
 
 /// The family's window to the outside world during a search.
 pub trait SearchMonitor {
-    /// True once the search must stop as soon as possible (UCI `stop`).
-    /// Families poll this regularly (the baseline: every 1024 nodes).
-    fn should_stop(&self) -> bool;
+    /// True once the search must stop as soon as possible: UCI `stop`, or
+    /// the engine's own bound on the work it still does after its input has
+    /// ended. `nodes` is the number of nodes the search has used so far.
+    ///
+    /// Families poll this regularly, and only at node counts that follow
+    /// from the search itself (the baseline: before the first node and then
+    /// every 1024 nodes). The answer may depend on `nodes`, so polling at a
+    /// wall-clock dependent moment would make searches irreproducible.
+    fn should_stop(&self, nodes: u64) -> bool;
 
     /// Reports progress.
     fn on_info(&mut self, info: &SearchInfo);
@@ -134,7 +140,7 @@ pub trait SearchMonitor {
 pub struct SilentMonitor;
 
 impl SearchMonitor for SilentMonitor {
-    fn should_stop(&self) -> bool {
+    fn should_stop(&self, _nodes: u64) -> bool {
         false
     }
 

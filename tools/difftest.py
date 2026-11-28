@@ -39,6 +39,14 @@ Additional checks at randomly chosen plies:
   * "eval mirror": `eval` of the colour-flipped position (board.mirror())
     must be the same number (side-to-move point of view).
 
+Self-play (--selfplay N): the engine plays both sides with `go nodes N` or
+on the node clock (NodeClock=true, wtime/btime in nodes); python-chess is
+the referee: every bestmove and PV must be legal, fen / status / legal must
+agree at every ply, the reported nodes must not exceed the allowance
+remaining/30 + inc*3/4 (clamped to [1, remaining]), and replaying the game
+in a second engine process must reproduce every info line (apart from
+time/nps).
+
 Static checks (no random games): the tricky list in 6/5/4-field spellings,
 perft 1..3 on it, every square as en-passant field on many positions
 (python-chess trusts the field; the oracle here is board._valid_ep_square()),
@@ -54,13 +62,26 @@ promotions (incl. under-promotions), castling, en passant, move reversals
 "style".
 
 Everything is a pure function of --seed and the game index, so results do
-not depend on --jobs (--jobs 1 keeps a single engine process alive for the
-whole run). python-chess is a development-time oracle only.
+not depend on --jobs. Each worker keeps ONE engine process alive for all of
+its games (--jobs 1: a single process for the whole run; the static checks
+and the self-play replays use short-lived extra processes). python-chess is
+a development-time oracle only.
 
 Usage:
     .venv/bin/python tools/difftest.py [--games N] [--seed S] [--jobs J]
-                                       [--engine PATH] [--max-plies P]
-                                       [--perft-per-game K] [--json FILE]
+                                       [--selfplay N] [--engine PATH]
+                                       [--max-plies P] [--fuzz-fens N]
+                                       [--crlf] [--json FILE] ...
+    (see --help for the per-check rates; defaults: 3000 games, seed
+    20261129, 150 self-play games, 4000 mutated FENs)
+
+Harness self-tests: --inject-fault corrupts one expectation and must yield
+mismatches. The harness was also run against deliberately broken copies of
+the engine (wrong en-passant legality, castling through check, repetition
+and 50-move thresholds, insufficient material, SAN disambiguation, Zobrist
+updates, promotion suffix, mate scores, node-clock allowance, ...); every
+rules mutant was reported.
+
 Exit status: 0 = no mismatch, 1 = mismatches found, 2 = harness problem.
 """
 
@@ -357,6 +378,10 @@ class Engine:
     """One engine process; a pump thread turns its stdout into a queue so
     that a hang becomes a timeout instead of blocking the test forever."""
 
+    # Line terminator for everything sent to the engine (--crlf: "\r\n",
+    # as a Windows GUI would send it).
+    eol = "\n"
+
     def __init__(self, path, timeout=60.0):
         self.path = path
         self.timeout = timeout
@@ -388,7 +413,7 @@ class Engine:
 
     def send(self, text):
         try:
-            self.proc.stdin.write((text + "\n").encode("utf-8"))
+            self.proc.stdin.write((text.replace("\n", self.eol) + self.eol).encode("utf-8"))
             self.proc.stdin.flush()
         except (BrokenPipeError, OSError) as e:
             raise EngineError(f"engine pipe closed ({e}); stderr: {list(self.stderr_tail)}")
@@ -695,6 +720,8 @@ START_STD = chess.STARTING_FEN
 def worker_init(opts):
     global OPTS, ENG
     OPTS = opts
+    if opts.crlf:
+        Engine.eol = "\r\n"
     ENG = Engine(opts.engine, timeout=opts.timeout)
 
 
@@ -1096,7 +1123,8 @@ class Game:
         return out
 
     def check_search(self):
-        """bestmove / PV legality, node cap, mate-in-one, determinism."""
+        """bestmove / PV legality, node cap, forced mates (mate 1, mate 2,
+        mated in 1 against a brute-force oracle), determinism of two runs."""
         board = self.board
         rng = self.aux
         legal = oracle_legal(board)
@@ -1359,6 +1387,225 @@ def run_game(gi):
         except Exception:
             pass
     return gi, dict(game.stats), game.mismatches, game.key_samples, game.notes
+
+
+# --------------------------------------------------------------------------
+# Engine self-play refereed by python-chess (the league scenario)
+# --------------------------------------------------------------------------
+
+
+def node_allowance(remaining, inc):
+    """The brief's baseline rule: remaining/30 + inc*3/4, clamped to
+    [1, remaining] (0 when nothing is left)."""
+    if remaining <= 0:
+        return 0
+    return max(1, min(remaining, remaining // 30 + inc * 3 // 4))
+
+
+def run_selfplay(gi):
+    """The engine plays both sides on a node budget; python-chess checks
+    every move, FEN and status, the node accounting and (in a second engine
+    process) that the whole game is reproduced bit for bit."""
+    global ENG
+    rng = random.Random(f"{OPTS.seed}/selfplay/{gi}")
+    stats = collections.Counter()
+    mismatches = []
+    slot = gi % 10
+    if slot < 7:
+        kind, start = "startpos", START_STD
+    elif slot < 9:
+        kind, start = "tricky", rng.choice(TRICKY_FENS)
+    else:
+        kind, start = "synthetic", synthetic_fen(rng)[0]
+    board = chess.Board(start)
+    ucis = []
+
+    def pos_cmd():
+        cmd = "position startpos" if kind == "startpos" else "position fen " + start
+        return cmd + (" moves " + " ".join(ucis) if ucis else "")
+
+    def report(cls, command, expected, actual, note=""):
+        mismatches.append(
+            {
+                "class": cls,
+                "game": gi,
+                "kind": "selfplay-" + kind,
+                "style": mode,
+                "ply": len(ucis),
+                "position": pos_cmd(),
+                "oracle_fen": board.fen(),
+                "command": command,
+                "expected": expected,
+                "actual": actual,
+                "note": note,
+            }
+        )
+
+    mode = rng.choice(["nodes", "nodeclock", "nodeclock"])
+    seed = rng.randrange(2**64)
+    draw_score = rng.choice([0, 0, -25, 40])
+    options = [
+        "setoption name NodeClock value " + ("true" if mode == "nodeclock" else "false"),
+        f"setoption name Seed value {seed}",
+        f"setoption name DrawScore value {draw_score}",
+        "ucinewgame",
+    ]
+    fixed_nodes = rng.choice([1, 7, 100, 400, 1500, 5000])
+    remaining = [rng.choice([3000, 30000, 150000, 600000])] * 2  # index by colour (False/True)
+    inc = rng.choice([0, 0, 50, 2000])
+    for _ in range(rng.randint(0, 8)):  # random opening plies for variety
+        moves = list(board.legal_moves)
+        if not moves or oracle_status(board) != "ongoing":
+            break
+        m = rng.choice(moves)
+        ucis.append(m.uci())
+        board.push(m)
+    transcript = []
+    stats["selfplay_games"] += 1
+    stats["selfplay_mode:" + mode] += 1
+    try:
+        info = ENG.batch(options)
+        if info:
+            report("selfplay-setoption", " ; ".join(options), "no output", info)
+        end = "ply-limit"
+        while len(ucis) < OPTS.selfplay_plies:
+            want_status = oracle_status(board)
+            lines = ENG.batch([pos_cmd(), "fen", "status", "legal"])
+            want = oracle_triplet(board)
+            want = [want[0], want[2], want[1]]
+            if lines != want:
+                report("selfplay-referee", "fen ; status ; legal", want, lines)
+                end = "mismatch"
+                break
+            if want_status != "ongoing":
+                end = want_status
+                break
+            legal = oracle_legal(board)
+            side = board.turn
+            if mode == "nodes":
+                cap = fixed_nodes
+                go = f"go nodes {cap}"
+            else:
+                if remaining[side] <= 0:
+                    end = "budget"
+                    break
+                cap = node_allowance(remaining[side], inc)
+                go = f"go wtime {remaining[True]} btime {remaining[False]} winc {inc} binc {inc}"
+            out = ENG.go(go)
+            stats["selfplay_moves"] += 1
+            transcript.append((pos_cmd(), go, Game.strip_timing(out), cap))
+            cmd = pos_cmd() + " ; " + go
+            errors = [l for l in out if l.startswith("info string") and "error" in l]
+            if errors:
+                report("selfplay-internal-error", cmd, "no error notes", errors)
+            infos = [l for l in out if l.startswith("info depth")]
+            parsed = Game.parse_info(infos[-1]) if infos else None
+            best = out[-1].split()[1] if len(out[-1].split()) > 1 else ""
+            if parsed is None or "nodes" not in parsed or "score" not in parsed:
+                report("selfplay-info", cmd, "a final info line with depth, score and nodes", out[-3:])
+                end = "mismatch"
+                break
+            last_info = [l for l in out if l.startswith("info")][-1]
+            if not last_info.startswith("info depth"):
+                report("selfplay-last-info", cmd, "the LAST info line before bestmove carries nodes", out[-3:])
+            if parsed["nodes"] > cap:
+                report("selfplay-node-cap", cmd, f"nodes <= {cap}", infos[-1], f"mode={mode} remaining={remaining[side]} inc={inc}")
+            if best not in legal:
+                report("selfplay-bestmove", cmd, "a legal move: " + " ".join(legal), out[-1])
+                end = "mismatch"
+                break
+            b = board.copy(stack=False)
+            for k, u in enumerate(parsed["pv"]):
+                try:
+                    mv = chess.Move.from_uci(u)
+                except ValueError:
+                    mv = None
+                if mv is None or mv not in b.legal_moves:
+                    report("selfplay-pv-illegal", cmd, f"legal PV (move #{k + 1} '{u}' is illegal)", infos[-1])
+                    break
+                b.push(mv)
+            if parsed["pv"] and parsed["pv"][0] != best:
+                report("selfplay-pv-bestmove", cmd, f"pv starts with bestmove {best}", infos[-1])
+            mates = [m.uci() for m in mating_moves(board)]
+            if mates and parsed["depth"] >= 1 and (parsed["score"] != ("mate", 1) or best not in mates):
+                report("selfplay-mate1-missed", cmd, f"score mate 1 and bestmove in {mates}", [infos[-1], out[-1]])
+            if parsed["score"] == ("mate", 1) and best not in mates:
+                report("selfplay-mate1-wrong", cmd, f"no mate in one exists (mating moves: {mates})", [infos[-1], out[-1]])
+            if mode == "nodeclock":
+                remaining[side] = remaining[side] - parsed["nodes"] + inc
+            ucis.append(best)
+            board.push_uci(best)
+        stats["selfplay_end:" + end] += 1
+        stats["selfplay_plies"] += len(ucis)
+        # Reproducibility across processes: replay every search of the game
+        # in a second engine process. Node-clock games are replayed either
+        # identically or (every other one) as plain `go nodes <allowance>`
+        # with NodeClock off, which must give exactly the same search: this
+        # pins the allowance to remaining/30 + inc*3/4 clamped to
+        # [1, remaining].
+        if transcript and gi % OPTS.selfplay_replay_every == 0:
+            as_nodes = mode == "nodeclock" and (gi // OPTS.selfplay_replay_every) % 2 == 1
+            replay_options = list(options)
+            if as_nodes:
+                replay_options[0] = "setoption name NodeClock value false"
+                stats["selfplay_replays_as_go_nodes"] += 1
+            other = Engine(OPTS.engine, timeout=OPTS.timeout)
+            try:
+                other.batch(replay_options)
+                for pos, go, want_lines, cap in transcript:
+                    other.batch([pos])
+                    if as_nodes:
+                        go = f"go nodes {cap}"
+                    got = Game.strip_timing(other.go(go))
+                    stats["selfplay_replayed_moves"] += 1
+                    if got != want_lines:
+                        diff = next((i for i, (a, b2) in enumerate(zip(want_lines, got)) if a != b2), min(len(want_lines), len(got)))
+                        mismatches.append(
+                            {
+                                "class": "selfplay-nondeterministic",
+                                "game": gi,
+                                "kind": "selfplay-" + kind,
+                                "style": mode,
+                                "ply": 0,
+                                "position": pos,
+                                "oracle_fen": "-",
+                                "command": " ; ".join(replay_options) + " ; " + go,
+                                "expected": want_lines[diff : diff + 2],
+                                "actual": got[diff : diff + 2],
+                                "note": (
+                                    "node-clock search replayed as `go nodes <remaining/30 + inc*3/4>` with NodeClock off"
+                                    if as_nodes
+                                    else "same build, options, position and budget in a second process"
+                                )
+                                + " (time/nps removed)",
+                            }
+                        )
+                        break
+            finally:
+                other.close()
+    except EngineError as e:
+        report("engine-crash-or-hang", "(self-play)", "engine alive and answering", str(e))
+        try:
+            ENG.restart()
+        except Exception:
+            pass
+    except Exception:
+        import traceback
+
+        report("harness-error", "", "", traceback.format_exc())
+    finally:
+        try:
+            ENG.batch(
+                [
+                    "setoption name NodeClock value false",
+                    "setoption name Seed value 0",
+                    "setoption name DrawScore value 0",
+                    "ucinewgame",
+                ]
+            )
+        except Exception:
+            pass
+    return gi, dict(stats), mismatches
 
 
 # --------------------------------------------------------------------------
@@ -1904,12 +2151,18 @@ def main():
     ap.add_argument("--eval-rate", type=float, default=0.02, help="per-ply rate of the eval mirror check")
     ap.add_argument("--depth-node-cap", type=int, default=300000, help="node cap added to `go depth D` searches")
     ap.add_argument("--fuzz-fens", type=int, default=4000, help="mutated FENs in the static fuzz")
+    ap.add_argument("--selfplay", type=int, default=150, help="engine self-play games refereed by python-chess")
+    ap.add_argument("--selfplay-plies", type=int, default=300)
+    ap.add_argument("--selfplay-replay-every", type=int, default=3, help="replay every k-th self-play game in a second process")
     ap.add_argument("--no-static", action="store_true", help="skip the static checks")
     ap.add_argument("--timeout", type=float, default=60.0, help="seconds without engine output = hang")
     ap.add_argument("--max-examples", type=int, default=5, help="examples printed per mismatch class")
     ap.add_argument("--json", default=None, help="write every mismatch to this file")
     ap.add_argument("--inject-fault", action="store_true", help="corrupt one expectation (harness self-test)")
+    ap.add_argument("--crlf", action="store_true", help="terminate every line sent to the engine with CR LF")
     args = ap.parse_args()
+    if args.crlf:
+        Engine.eol = "\r\n"
 
     if not os.path.exists(args.engine):
         print(f"engine binary not found: {args.engine}", file=sys.stderr)
@@ -1973,6 +2226,9 @@ def main():
                     file=sys.stderr,
                     flush=True,
                 )
+        for gi, gstats, gmm in pool.imap_unordered(run_selfplay, range(args.selfplay), chunksize=2):
+            stats.update(gstats)
+            mismatches.extend(gmm)
     for pid, a, b in cross:
         mismatches.append(
             {

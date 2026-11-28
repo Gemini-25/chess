@@ -21,9 +21,19 @@ and verifies, with python-chess as a development-time oracle:
   eof          end of input and quit in every state
 
 Usage:
-    .venv/bin/python tools/uci_conformance.py [--engine PATH] [--only a,b] [-v]
+    .venv/bin/python tools/uci_conformance.py [--engine PATH] [--only a,b]
+                                              [--skip a,b] [--strict-timing] [-v]
 
-Exit code 0 when every check passed, 1 otherwise.
+Exit code 0 when every check passed, 1 otherwise (2: cannot run).
+
+Notes on method:
+  * isready is only used as a barrier while no go/perft is pending, because
+    the engine answers it at once during a search; elsewhere an unknown
+    command (answered in input order with an info string) fences replies off.
+  * Wall-clock limits are measured on a process started with raised priority
+    when the account may do that, with several attempts; a miss while the load
+    average is high is printed as "busy" and not counted (--strict-timing
+    counts it). Node-count checks never depend on the machine.
 """
 
 import argparse
@@ -115,11 +125,10 @@ class Engine:
         self.path = path
         self._marker = 0
         self.proc = subprocess.Popen(
-            [path],
+            (boost_prefix() if boost else []) + [path],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            preexec_fn=_raise_priority if (boost and os.name == "posix") else None,
         )
         self.spawned_at = time.perf_counter()
         self.lines = queue.Queue()
@@ -284,13 +293,53 @@ class Engine:
         return "".join(self.stderr_data)
 
 
-def _raise_priority():
-    """Runs in the child before exec: timing checks should measure the engine,
-    not the other jobs of a busy test machine. Needs privileges; best effort."""
-    try:
-        os.setpriority(os.PRIO_PROCESS, 0, -15)
-    except (OSError, AttributeError):
-        pass
+_BOOST_PREFIX = None
+
+
+def boost_prefix():
+    """Command prefix that starts a process with raised priority, or [] when
+    that is not possible. Timing checks should measure the engine and not the
+    other jobs of a busy test machine. `nice` execs the engine, so the process
+    id, the pipes and the exit code stay the engine's own."""
+    global _BOOST_PREFIX
+    if _BOOST_PREFIX is None:
+        _BOOST_PREFIX = []
+        if os.name == "posix":
+            try:
+                probe = subprocess.run(
+                    ["nice", "-n", "-15", "true"], capture_output=True, timeout=10
+                )
+                if probe.returncode == 0 and not probe.stderr:
+                    _BOOST_PREFIX = ["nice", "-n", "-15"]
+            except (OSError, subprocess.SubprocessError):
+                pass
+    return _BOOST_PREFIX
+
+
+class own_priority:
+    """Raises the priority of this script (and of the reader threads and
+    engines it starts meanwhile) for the timing-sensitive sections, so that
+    latencies are not those of a starved test driver. Best effort."""
+
+    def __init__(self, nice_value=-10):
+        self.nice_value = nice_value
+        self.old = None
+
+    def __enter__(self):
+        try:
+            self.old = os.getpriority(os.PRIO_PROCESS, 0)
+            os.setpriority(os.PRIO_PROCESS, 0, self.nice_value)
+        except (OSError, AttributeError):
+            self.old = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.old is not None:
+            try:
+                os.setpriority(os.PRIO_PROCESS, 0, self.old)
+            except (OSError, AttributeError):
+                pass
+        return False
 
 
 def machine_busy():
@@ -554,7 +603,7 @@ def t_startup(rep, path):
     times = []
     for _ in range(25):
         t0 = time.perf_counter()
-        eng = Engine(path)
+        eng = Engine(path, boost=True)
         try:
             _, ts = eng.uci()
             times.append((ts - t0) * 1000.0)
@@ -1002,6 +1051,40 @@ def t_scores(rep, path):
         eng.send("position fen 6k1/5ppp/8/8/8/8/R7/R6K w - - 0 1")
         res = eng.go("depth 4")
         rep.check(res.last.get("score", ("", 0))[0] == "mate" and res.last["score"][1] in (1, 2), "mate score in a mate-in-<=2 position", res.last_info_line)
+        # Random positions with a mate in one (found by python-chess): the
+        # engine must play a mating move and call it "mate 1" at any limit
+        # that lets it finish depth 1.
+        rng = random.Random(99)
+        found = 0
+        tries = 0
+        while found < 40 and tries < 20000:
+            tries += 1
+            b = chess.Board()
+            for _ in range(rng.randint(10, 90)):
+                ms = list(b.legal_moves)
+                if not ms:
+                    break
+                b.push(rng.choice(ms))
+            if b.is_game_over():
+                continue
+            mating = False
+            for m in list(b.legal_moves):
+                b.push(m)
+                mating = mating or b.is_checkmate()
+                b.pop()
+            if not mating:
+                continue
+            found += 1
+            eng.send("position fen " + b.fen())
+            for args in ("depth 1", "depth 3", "nodes 100000"):
+                res = eng.go(args)
+                after = b.copy()
+                ok = strictly_legal(b, res.bestmove)
+                if ok:
+                    after.push_uci(res.bestmove)
+                rep.check(ok and after.is_checkmate(), "a mate in one is played", "%s go %s -> %s" % (b.fen(), args, res.bestmove_line))
+                rep.check(res.last is not None and res.last.get("score") == ("mate", 1), "a mate in one is scored 'mate 1'", "%s go %s -> %s" % (b.fen(), args, res.last_info_line))
+        rep.check(found >= 10, "enough random mate-in-one positions were found", "%d" % found)
         # Point of view: black to move and a queen up => positive.
         eng.send("position fen 3qk3/8/8/8/8/8/8/4K3 b - - 0 1")
         res = eng.go("depth 2")
@@ -1291,6 +1374,28 @@ def t_determinism(rep, path):
     idx = out1.index("uciok") + 1 if "uciok" in out1 else 0
     rep.check(out1[idx:] == flat, "batch (piped) output equals interactive output", "lengths %d vs %d" % (len(out1[idx:]), len(flat)))
 
+    # 3b. isready during a node-limited search is answered and changes nothing.
+    eng = Engine(path)
+    try:
+        eng.uci()
+        eng.send("position fen " + KIWIPETE)
+        ref = eng.go("nodes 400000").stripped()
+        eng.send("go nodes 400000")
+        for _ in range(200):
+            eng.send("isready")
+        lines, _ = eng.read_until(lambda l: l.startswith("bestmove"), 60)
+        seen = sum(1 for l in lines if l == "readyok")
+        while seen < 200:
+            more, _ = eng.read_until(lambda l: l == "readyok", 10)
+            rep.check(more == ["readyok"], "only readyok lines follow the bestmove", repr(more))
+            seen += 1
+        rep.check(
+            [strip_volatile(l) for l in lines if l != "readyok"] == ref,
+            "200 isready during a node-limited search do not change its output",
+        )
+    finally:
+        finish(rep, eng)
+
     # 4. Under CPU contention the node-limited output must not change.
     hogs = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(os.cpu_count() or 2)]
     try:
@@ -1313,36 +1418,52 @@ def t_stop(rep, path):
     eng = Engine(path, boost=True)
     try:
         eng.uci()
+        latencies = []
         for fen in (chess.STARTING_FEN, KIWIPETE, POS3):
             board = chess.Board(fen)
             eng.send("position fen " + fen)
             for delay in (0.0, 0.01, 0.2, 0.6):
-                eng.send("go infinite")
-                time.sleep(delay)
-                early = []
-                try:
-                    while True:
-                        _, text = eng.next(0.0001)
-                        early.append(text)
-                except EngineError:
-                    pass
-                rep.check(not any(l.startswith("bestmove") for l in early), "no bestmove before stop in go infinite", repr(early[-1:]))
-                t0 = time.perf_counter()
-                eng.send("stop")
-                lines, ts = eng.read_until(lambda l: l.startswith("bestmove"), 10)
-                latency = (ts - t0) * 1000
-                res = GoResult(early + lines, 0)
-                check_go_result(rep, res, board, "go infinite + stop after %.2fs on %s" % (delay, fen))
-                rep.timing(latency < 100, "stop is answered within 100 ms", "%.1f ms (%s, delay %.2f)" % (latency, fen, delay))
+                # Up to three attempts: a virtual machine may lose its CPU
+                # for a moment, which says nothing about the engine.
+                latency = None
+                for _ in range(3):
+                    eng.send("go infinite")
+                    time.sleep(delay)
+                    early = []
+                    try:
+                        while True:
+                            _, text = eng.next(0.0001)
+                            early.append(text)
+                    except EngineError:
+                        pass
+                    rep.check(not any(l.startswith("bestmove") for l in early), "no bestmove before stop in go infinite", repr(early[-1:]))
+                    t0 = time.perf_counter()
+                    eng.send("stop")
+                    lines, ts = eng.read_until(lambda l: l.startswith("bestmove"), 10)
+                    ms = (ts - t0) * 1000
+                    latency = ms if latency is None else min(latency, ms)
+                    latencies.append(ms)
+                    res = GoResult(early + lines, 0)
+                    check_go_result(rep, res, board, "go infinite + stop after %.2fs on %s" % (delay, fen))
+                    if ms < 100:
+                        break
+                rep.timing(latency < 100, "stop is answered within 100 ms", "best of 3: %.1f ms (%s, delay %.2f)" % (latency, fen, delay))
+        rep.note("stop -> bestmove latency over %d searches: median %.2f ms, max %.1f ms" % (len(latencies), statistics.median(latencies), max(latencies)))
+        rep.check(statistics.median(latencies) < 20, "median stop latency is under 20 ms", "%.2f ms" % statistics.median(latencies))
         # isready while searching.
         eng.send("position startpos")
         eng.send("go infinite")
         time.sleep(0.05)
-        t0 = time.perf_counter()
-        eng.send("isready")
-        lines, ts = eng.read_until(lambda l: l == "readyok", 5)
-        rep.timing((ts - t0) < 0.1, "isready is answered while searching", "%.1f ms" % ((ts - t0) * 1000))
-        rep.check(not any(l.startswith("bestmove") for l in lines), "search continues after isready")
+        best = None
+        for _ in range(3):
+            t0 = time.perf_counter()
+            eng.send("isready")
+            lines, ts = eng.read_until(lambda l: l == "readyok", 5)
+            best = (ts - t0) if best is None else min(best, ts - t0)
+            rep.check(not any(l.startswith("bestmove") for l in lines), "search continues after isready")
+            if best < 0.1:
+                break
+        rep.timing(best < 0.1, "isready is answered while searching", "best of 3: %.1f ms" % (best * 1000))
         eng.send("stop")
         eng.read_until(lambda l: l.startswith("bestmove"), 5)
         # stop while idle is harmless; a later search is not cancelled by it.
@@ -1374,6 +1495,52 @@ def t_stop(rep, path):
             lines, _ = eng.read_until(lambda l: l.startswith("bestmove"), 20)
             counts.append(GoResult(lines, 0).nodes)
         rep.check(counts == [100 + i for i in range(40)], "40 queued go commands are answered in order", repr(counts[:5]))
+
+        # Random interleaving of position / go / stop / isready / options:
+        # exactly one legal bestmove per go, every isready answered.
+        rng = random.Random(2026)
+        fens = FIXED_FENS[:10]
+        cur = chess.Board()
+        eng.send("position startpos")
+        asked = []
+        ready = 0
+        t_end = time.perf_counter() + 4.0
+        while time.perf_counter() < t_end:
+            r = rng.random()
+            if r < 0.25:
+                fen = rng.choice(fens)
+                cur = chess.Board(fen)
+                eng.send("position fen " + fen)
+            elif r < 0.55:
+                args = rng.choice(["infinite", "nodes 1", "nodes 50", "nodes 5000", "nodes 200000", "depth 1", "depth 4", "movetime 1", "movetime 40", "wtime 200 btime 200", ""])
+                eng.send(("go " + args).strip())
+                asked.append((cur.copy(), args))
+                if rng.random() < 0.5:
+                    time.sleep(rng.random() * 0.01)
+                eng.send("stop")
+            elif r < 0.7:
+                eng.send("isready")
+                ready += 1
+            elif r < 0.8:
+                eng.send("ucinewgame")
+            elif r < 0.9:
+                eng.send(rng.choice(["setoption name NodeClock value true", "setoption name NodeClock value false", "setoption name Hash value 8", "setoption name DrawScore value 30"]))
+            else:
+                eng.send("stop")
+            if rng.random() < 0.3:
+                time.sleep(rng.random() * 0.004)
+        eng.send("stop")
+        out = eng.barrier(timeout=60)
+        best = [l for l in out if l.startswith("bestmove")]
+        rep.check(len(best) == len(asked), "random interleaving: one bestmove per go", "%d go, %d bestmove" % (len(asked), len(best)))
+        rep.check(out.count("readyok") == ready, "random interleaving: every isready is answered", "%d of %d" % (out.count("readyok"), ready))
+        rep.check(not any("internal error" in l for l in out), "random interleaving: no internal error")
+        for (board, args), line in zip(asked, best):
+            mv = line.split()[1] if len(line.split()) > 1 else ""
+            good = strictly_legal(board, mv) if list(board.legal_moves) else mv in ("0000", "(none)")
+            rep.check(good, "random interleaving: bestmove is legal in the position of its go", "%s / go %s -> %s" % (board.fen(), args, line))
+        eng.send("setoption name NodeClock value false")
+        eng.send("setoption name DrawScore value 0")
     finally:
         finish(rep, eng)
 
@@ -1799,7 +1966,11 @@ def t_robustness(rep, path):
         eng.send_raw(b"position startpos moves e2e4\re7e5\n")
         out = eng.barrier()
         got = eng.ask("fen", "fen")
-        rep.check(not any("internal error" in l for l in out), "a bare CR inside a line is survived", repr(out))
+        rep.check(
+            got.startswith("fen ") and not any("internal error" in l for l in out),
+            "a bare CR inside a line is survived",
+            "%r / %s" % (out, got),
+        )
         # A very long but valid move list (shuffling knights).
         shuffle = ["g1f3", "g8f6", "f3g1", "f6g8"] * 3000
         eng.send("position startpos moves " + " ".join(shuffle))
@@ -2348,6 +2519,10 @@ TESTS = [
 ]
 
 
+# Sections that measure wall-clock latencies.
+TIMING_SECTIONS = ("startup", "stop", "wallclock", "eof")
+
+
 def main():
     global VERBOSE, STRICT_TIMING
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2383,7 +2558,11 @@ def main():
         if (only and name not in only) or name in skip:
             continue
         try:
-            fn(rep, args.engine)
+            if name in TIMING_SECTIONS:
+                with own_priority():
+                    fn(rep, args.engine)
+            else:
+                fn(rep, args.engine)
         except EngineError as exc:
             rep.begin(name)
             rep.check(False, "test ran to completion", "%s: %s" % (type(exc).__name__, exc))

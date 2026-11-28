@@ -7,6 +7,11 @@
 //! quiescence alike). Before every `make_move` the node cap is checked, so
 //! the count can never exceed the cap; when the cap is hit the search unwinds
 //! and the best fully searched root move so far is returned.
+//!
+//! Quiescence: stand pat, captures and queen promotions; after
+//! `QS_FULL_PLIES` plies only recaptures. Without that bound a position in
+//! which both sides have many pawns about to promote makes even a depth-1
+//! search practically endless (hundreds of millions of nodes).
 
 use crate::eval::{evaluate, PIECE_VALUE};
 use crate::family::{
@@ -15,13 +20,18 @@ use crate::family::{
 use crate::limits::Deadline;
 use crate::movegen::{generate_legal, generate_noisy, MoveList, MAX_MOVES};
 use crate::position::Position;
-use crate::types::{Color, Move, PieceType};
+use crate::types::{Color, Move, PieceType, Square};
 
 pub const NAME: &str = "baseline";
 
 const INFINITY: i32 = 32_000;
 /// The stop flag and the wall clock are polled every this many nodes.
 const POLL_INTERVAL_MASK: u64 = 1023;
+/// Number of quiescence plies in which every capture and queen promotion is
+/// tried. Deeper in the quiescence search only recaptures on the square of
+/// the previous move are followed, which keeps the tree finite in practice
+/// even when both sides have many pawns about to promote.
+pub const QS_FULL_PLIES: u32 = 8;
 
 #[derive(Default)]
 pub struct Baseline;
@@ -86,7 +96,7 @@ impl Searcher<'_> {
         if self.stopped() {
             return;
         }
-        if self.monitor.should_stop() {
+        if self.monitor.should_stop(self.nodes) {
             self.stop = StopReason::Signal;
         } else if let Some(d) = &self.deadline {
             if d.hard_expired() {
@@ -157,7 +167,20 @@ impl Searcher<'_> {
         }
     }
 
-    fn quiescence(&mut self, ply: usize, mut alpha: i32, beta: i32) -> i32 {
+    /// Quiescence search. `qply` counts the plies below the horizon and
+    /// `last_to` is the destination square of the move that led here.
+    ///
+    /// Not in check: stand pat, then captures and queen promotions (under-
+    /// promotions are left to the main search); from `QS_FULL_PLIES` on only
+    /// recaptures on `last_to`. In check: every evasion, at any depth.
+    fn quiescence(
+        &mut self,
+        ply: usize,
+        qply: u32,
+        last_to: Square,
+        mut alpha: i32,
+        beta: i32,
+    ) -> i32 {
         if self.stopped() {
             return 0;
         }
@@ -199,14 +222,23 @@ impl Searcher<'_> {
         }
         self.order_moves(&mut list, Move::NULL);
 
+        let recaptures_only = qply >= QS_FULL_PLIES;
         for &m in list.iter() {
+            if !in_check {
+                if matches!(m.promotion(), Some(p) if p != PieceType::Queen) {
+                    continue;
+                }
+                if recaptures_only && m.to_sq() != last_to {
+                    continue;
+                }
+            }
             if !self.may_enter_node() {
                 return 0;
             }
             self.pos.make_move(m);
             self.qnodes += 1;
             self.count_node();
-            let score = -self.quiescence(ply + 1, -beta, -alpha);
+            let score = -self.quiescence(ply + 1, qply + 1, m.to_sq(), -beta, -alpha);
             self.pos.unmake_move();
             if self.stopped() {
                 return 0;
@@ -224,7 +256,16 @@ impl Searcher<'_> {
         best
     }
 
-    fn negamax(&mut self, depth: i32, ply: usize, mut alpha: i32, beta: i32, on_pv: bool) -> i32 {
+    /// `last_to` is the destination square of the move that led here.
+    fn negamax(
+        &mut self,
+        depth: i32,
+        ply: usize,
+        last_to: Square,
+        mut alpha: i32,
+        beta: i32,
+        on_pv: bool,
+    ) -> i32 {
         if self.stopped() {
             return 0;
         }
@@ -234,7 +275,7 @@ impl Searcher<'_> {
             return self.draw_value();
         }
         if depth <= 0 {
-            return self.quiescence(ply, alpha, beta);
+            return self.quiescence(ply, 0, last_to, alpha, beta);
         }
         if ply >= MAX_PLY - 1 {
             return evaluate(&self.pos);
@@ -268,7 +309,14 @@ impl Searcher<'_> {
             }
             self.pos.make_move(m);
             self.count_node();
-            let score = -self.negamax(depth - 1, ply + 1, -beta, -alpha, on_pv && m == pv_move);
+            let score = -self.negamax(
+                depth - 1,
+                ply + 1,
+                m.to_sq(),
+                -beta,
+                -alpha,
+                on_pv && m == pv_move,
+            );
             self.pos.unmake_move();
             if self.stopped() {
                 return 0;
@@ -305,7 +353,7 @@ impl Searcher<'_> {
             }
             self.pos.make_move(m);
             self.count_node();
-            let score = -self.negamax(depth - 1, 1, -beta, -alpha, m == pv_move);
+            let score = -self.negamax(depth - 1, 1, m.to_sq(), -beta, -alpha, m == pv_move);
             self.pos.unmake_move();
             if self.stopped() {
                 break;

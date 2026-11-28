@@ -16,6 +16,9 @@ struct Session {
     out: CaptureBuffer,
     shared: Arc<Shared>,
     seq: u64,
+    /// When set, every `go`/`perft` is followed by a `stop` that was read
+    /// before the command started (as if both lines arrived in one write).
+    stop_at_once: bool,
 }
 
 impl Session {
@@ -28,12 +31,21 @@ impl Session {
             out,
             shared,
             seq: 0,
+            stop_at_once: false,
         }
     }
 
-    /// Sends one line and returns the output lines it produced.
+    /// Sends one line and returns the output lines it produced. Does what
+    /// the stdin reader does for `go`/`perft` lines: registers them, so that
+    /// a `stop` can be addressed to them.
     fn send(&mut self, line: &str) -> Vec<String> {
         self.seq += 1;
+        if matches!(cec_engine::uci::command_word(line), Some("go") | Some("perft")) {
+            self.shared.note_job(self.seq);
+            if self.stop_at_once {
+                self.shared.request_stop();
+            }
+        }
         let flow = self.engine.handle_line(self.seq, line);
         assert_eq!(flow, Flow::Continue, "unexpected quit for {line:?}");
         self.out.take().lines().map(str::to_string).collect()
@@ -586,6 +598,37 @@ fn go_with_bad_arguments() {
     assert_eq!(field(&go_result(&out).0, "depth"), Some("1"));
 }
 
+#[test]
+fn quiescence_stays_finite_with_many_pawns_about_to_promote() {
+    // Regression: with all four promotions and no depth bound in the
+    // quiescence search, `go depth 1` here did not finish within hundreds of
+    // millions of nodes, and a node budget was spent inside the first root
+    // move (answer: the unsearched fallback move at "depth 0").
+    let cases = [
+        ("8/PPPPPPPP/8/2k5/8/2K5/pppppppp/8 w - - 0 1", "8q"),
+        ("8/PPPPPPPP/8/2k5/8/2K5/pppppppp/8 b - - 0 1", "1q"),
+        ("N3N2N/1PP2PP1/8/k7/4K3/3Q4/ppp1qppp/3q4 w - - 2 21", ""),
+    ];
+    let mut s = Session::new();
+    for (fen, best_suffix) in cases {
+        s.send(&format!("position fen {fen}"));
+        for depth in 1..=2 {
+            // The node cap only keeps a regression from hanging the test.
+            let out = s.send(&format!("go depth {depth} nodes 400000"));
+            let (info, best) = go_result(&out);
+            assert_eq!(field(&info, "depth"), Some(&*depth.to_string()), "{fen}: {info}");
+            assert!(nodes_of(&info) < 100_000, "{fen} depth {depth}: {info}");
+            assert!(out.iter().any(|l| l == "info string stop=depth"), "{fen}: {out:?}");
+            assert!(best.ends_with(best_suffix), "{fen}: bestmove {best}");
+        }
+        // The node budget of a league move is enough for a real search.
+        let out = s.send("go nodes 200000");
+        let (info, _) = go_result(&out);
+        let depth: u32 = field(&info, "depth").unwrap().parse().unwrap();
+        assert!(depth >= 2, "{fen}: {info}");
+    }
+}
+
 // ----- go: scores ----------------------------------------------------------------
 
 #[test]
@@ -610,6 +653,13 @@ fn mate_scores() {
     let out = s.send("go depth 4");
     let (info, _) = go_result(&out);
     assert!(info.contains(" score mate 2 "), "{info}");
+
+    // `go mate N` is searched as depth 2N and finds that mate.
+    let out = s.send("go mate 2");
+    let (info, best) = go_result(&out);
+    assert!(out.iter().any(|l| l == "info string go: mate 2 is searched as depth 4"));
+    assert!(info.starts_with("info depth 4 score mate 2 "), "{info}");
+    assert!(best == "a2a7" || best == "b1b7" || best == "a2g2" || best == "b1g1", "{best}");
 
     // Checkmated at the root: no move, mate 0.
     s.send("position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1");
@@ -686,17 +736,25 @@ fn search_knows_repetition_and_fifty_move_draws() {
 
 #[test]
 fn stop_semantics_follow_input_order() {
-    // A stop read BEFORE the go line must not cancel that search.
+    // A stop read BEFORE the go line must not cancel that search: with no
+    // go/perft pending it is addressed to nothing.
     let mut s = Session::new();
-    s.shared.request_stop(1);
-    s.seq = 1;
+    s.shared.request_stop();
+    let out = s.send("go nodes 5000");
+    assert_eq!(nodes_of(&go_result(&out).0), 5000);
+    // ... and neither does a stop that was sent for an earlier search.
+    s.stop_at_once = true;
+    let out = s.send("go nodes 5000");
+    assert!(out.iter().any(|l| l == "info string stop=stop"));
+    s.stop_at_once = false;
+    s.shared.request_stop();
     let out = s.send("go nodes 5000");
     assert_eq!(nodes_of(&go_result(&out).0), 5000);
 
     // A stop read AFTER the go line (here: already recorded) ends even an
     // infinite search at once, and bestmove is still a legal move.
     let mut s = Session::new();
-    s.shared.request_stop(u64::MAX);
+    s.stop_at_once = true;
     let out = s.send("go infinite");
     let (info, best) = go_result(&out);
     assert!(nodes_of(&info) < 1024, "{info}");
@@ -704,6 +762,65 @@ fn stop_semantics_follow_input_order() {
     assert!(out.iter().any(|l| l == "info string stop=stop"));
     // perft is abortable the same way.
     assert_eq!(s.ask("perft 9"), "info string perft aborted");
+}
+
+#[test]
+fn stop_is_addressed_to_the_latest_search_only() {
+    // Input order: go(1) position(2) go(3) stop(4), all read before the
+    // worker starts. The stop belongs to line 3; line 1 must run in full.
+    let out = CaptureBuffer::new();
+    let shared = Arc::new(Shared::new());
+    let mut engine = Engine::new(Box::new(out.clone()), Arc::clone(&shared));
+    shared.note_job(1);
+    shared.note_job(3);
+    shared.request_stop();
+    assert!(!shared.stop_requested_for(1));
+    assert!(shared.stop_requested_for(3));
+
+    engine.handle_line(1, "go nodes 30000");
+    let first: Vec<String> = out.take().lines().map(str::to_string).collect();
+    assert_eq!(nodes_of(&go_result(&first).0), 30_000, "{first:?}");
+    assert!(first.iter().any(|l| l == "info string stop=nodes"));
+
+    engine.handle_line(2, "position startpos moves e2e4");
+    engine.handle_line(3, "go infinite");
+    let second: Vec<String> = out.take().lines().map(str::to_string).collect();
+    assert!(nodes_of(&go_result(&second).0) < 1024, "{second:?}");
+    assert!(second.iter().any(|l| l == "info string stop=stop"));
+
+    // Once the stopped command has finished, its stop is forgotten: it
+    // cannot leak into a later search, and a stop with nothing pending is
+    // addressed to nothing.
+    shared.mark_finished(3);
+    assert!(!shared.stop_requested_for(3));
+    shared.request_stop();
+    shared.note_job(4);
+    assert!(!shared.stop_requested_for(4));
+    engine.handle_line(4, "go nodes 700");
+    let third: Vec<String> = out.take().lines().map(str::to_string).collect();
+    assert_eq!(nodes_of(&go_result(&third).0), 700);
+
+    // Two searches, each with its own stop, both read in advance.
+    shared.note_job(5);
+    shared.request_stop();
+    shared.note_job(6);
+    shared.request_stop();
+    shared.request_stop(); // a repeated stop changes nothing
+    for seq in [5, 6] {
+        engine.handle_line(seq, "go infinite");
+        let lines: Vec<String> = out.take().lines().map(str::to_string).collect();
+        assert!(nodes_of(&go_result(&lines).0) < 1024, "{lines:?}");
+        shared.mark_finished(seq);
+    }
+    // The same holds for perft.
+    shared.note_job(7);
+    shared.note_job(8);
+    shared.request_stop();
+    engine.handle_line(7, "perft 4"); // the position is still 1. e4
+    let text = out.take();
+    assert!(text.ends_with("Nodes searched: 405385\n"), "{text:?}");
+    engine.handle_line(8, "perft 9");
+    assert_eq!(out.take(), "info string perft aborted\n");
 }
 
 #[test]
@@ -787,6 +904,92 @@ fn busy_state_ends_before_the_final_line_is_written() {
     }
 }
 
+/// An output whose reader has gone away.
+struct BrokenPipe;
+
+impl std::io::Write for BrokenPipe {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_lost_output_stops_all_work() {
+    // Regression: write errors were ignored, so a search or perft kept
+    // running for a reader that no longer existed. (If this regresses, the
+    // test does not fail but hangs: none of these commands ends by itself.)
+    let shared = Arc::new(Shared::new());
+    let mut engine = Engine::new(Box::new(BrokenPipe), Arc::clone(&shared));
+    assert!(!shared.output_lost());
+    for (seq, line) in [(1, "go infinite"), (2, "perft 12"), (3, "go depth 100")] {
+        shared.note_job(seq);
+        assert_eq!(engine.handle_line(seq, line), Flow::Continue);
+        assert!(shared.output_lost());
+    }
+    // The run loop gives up after the first command it cannot answer.
+    let code = cec_engine::uci::run(
+        std::io::Cursor::new("isready\ngo infinite\nperft 12\n"),
+        || BrokenPipe,
+    );
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn input_end_bounds_are_node_counts() {
+    use cec_engine::uci::{
+        InputEnd, PERFT_NODES_AFTER_EOF, PERFT_NODES_AFTER_QUIT, SEARCH_NODES_AFTER_INPUT_END,
+    };
+    // The bounds are part of the reproducible behaviour of piped scripts;
+    // the search bound must sit on the baseline's poll grid (1024 nodes).
+    assert_eq!(SEARCH_NODES_AFTER_INPUT_END, 1 << 20);
+    assert_eq!(SEARCH_NODES_AFTER_INPUT_END % 1024, 0);
+    assert_eq!(PERFT_NODES_AFTER_QUIT, 1 << 26);
+    assert!(PERFT_NODES_AFTER_EOF > 193_690_690, "Kiwipete depth 5 must fit");
+
+    // In-process: the input has ended before the commands run.
+    for how in [InputEnd::Eof, InputEnd::Quit] {
+        let mut s = Session::new();
+        assert_eq!(s.shared.input_end(), InputEnd::Open);
+        s.shared.end_input(how);
+        s.shared.end_input(InputEnd::Eof); // only the first end counts
+        s.shared.end_input(InputEnd::Quit);
+        assert_eq!(s.shared.input_end(), how);
+        // Within the bound: exactly as with the input still open.
+        let out = s.send("go nodes 30000");
+        assert_eq!(nodes_of(&go_result(&out).0), 30_000);
+        assert!(out.iter().any(|l| l == "info string stop=nodes"));
+        let out = s.send("go depth 4");
+        assert!(out.iter().any(|l| l == "info string stop=depth"));
+        assert!(!out.iter().any(|l| l.contains("input ended")));
+        assert_eq!(s.send("perft 4").last().map(String::as_str), Some("Nodes searched: 197281"));
+        // Beyond it: cut at the bound, and said so.
+        for cmd in ["go infinite", "go depth 100", "go nodes 5000000", "go movetime 3600000"] {
+            let out = s.send(cmd);
+            assert_eq!(nodes_of(&go_result(&out).0), SEARCH_NODES_AFTER_INPUT_END, "{cmd}");
+            assert!(
+                out.iter()
+                    .any(|l| l == "info string input ended: search limited to 1048576 nodes"),
+                "{cmd}: {out:?}"
+            );
+        }
+        let aborted = s.ask("perft 12");
+        match how {
+            InputEnd::Quit => assert_eq!(
+                aborted,
+                "info string perft aborted: input ended (limit 67108864 nodes after quit)"
+            ),
+            _ => assert_eq!(
+                aborted,
+                "info string perft aborted: input ended (limit 268435456 nodes after the end of input)"
+            ),
+        }
+    }
+}
+
 // ----- robustness ----------------------------------------------------------------
 
 #[test]
@@ -822,7 +1025,7 @@ fn fuzzed_input_never_breaks_the_engine() {
     let mut s = Session::new();
     // Every search/perft is stopped immediately, so the fuzz run stays fast
     // even when a random line happens to be `go infinite` or `perft 30`.
-    s.shared.request_stop(u64::MAX);
+    s.stop_at_once = true;
     let mut lines = 0;
     for _ in 0..6000 {
         let n = 1 + rng.below(9) as usize;
@@ -854,7 +1057,7 @@ fn fuzzed_input_never_breaks_the_engine() {
 fn random_byte_lines_are_harmless() {
     let mut rng = SplitMix64::new(99);
     let mut s = Session::new();
-    s.shared.request_stop(u64::MAX);
+    s.stop_at_once = true;
     for _ in 0..3000 {
         let len = rng.below(120) as usize;
         let bytes: Vec<u8> = (0..len).map(|_| rng.below(256) as u8).collect();

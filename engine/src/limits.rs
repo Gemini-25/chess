@@ -31,6 +31,8 @@ pub struct GoParams {
     pub depth: Option<i64>,
     pub nodes: Option<i64>,
     pub movetime: Option<i64>,
+    /// `go mate N`: mate in N moves; searched as a depth limit of 2N plies.
+    pub mate: Option<i64>,
     pub infinite: bool,
     pub perft: Option<i64>,
 }
@@ -104,11 +106,14 @@ impl Limits {
         }
     }
 
-    /// True when nothing but `stop` ends the search (apart from the engine's
-    /// own maximum depth).
-    pub fn is_unbounded(&self, depth_given: bool) -> bool {
-        self.node_limit.is_none() && self.time.is_none() && !depth_given
-    }
+}
+
+/// A `go` command turned into search limits, plus remarks about parameters
+/// that were reinterpreted; the UCI layer prints them as `info string` lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoPlan {
+    pub limits: Limits,
+    pub notes: Vec<String>,
 }
 
 /// Baseline node-clock allocation: `remaining/30 + inc*3/4`, clamped to
@@ -145,13 +150,37 @@ pub fn allocate_time(remaining_ms: i64, increment_ms: i64, movestogo: Option<i64
 /// Turns a `go` command into search limits for the side to move.
 ///
 /// Precedence: a node cap (`go nodes`, or the node clock) switches every
-/// wall-clock limit off; otherwise `movetime` beats the clock.
-pub fn limits_from_go(go: &GoParams, side: Color, node_clock: bool) -> Limits {
+/// wall-clock limit off; otherwise `movetime` beats the clock. `mate N` is
+/// searched as a depth limit of 2N plies.
+///
+/// A `go` never runs without a bound by accident. Only `go infinite` and,
+/// in wall-clock mode, a `go` without any limit (UCI: search until `stop`)
+/// run until stopped:
+/// * node clock on: a `go` with neither `nodes`, the mover's own clock,
+///   `depth`/`mate` nor `infinite` gets a node budget of 0, i.e. the engine
+///   answers at once without searching (a match runner that sent the wrong
+///   clock fails fast instead of hanging, and nothing is searched outside a
+///   budget);
+/// * node clock off: clock parameters that do not include the mover's own
+///   time are read as an empty clock, which gives the minimal time budget.
+pub fn plan_go(go: &GoParams, side: Color, node_clock: bool) -> GoPlan {
+    let mut notes = Vec::new();
     let (remaining, increment) = match side {
         Color::White => (go.wtime, go.winc),
         Color::Black => (go.btime, go.binc),
     };
     let increment = increment.unwrap_or(0);
+
+    let mut max_depth = match go.depth {
+        Some(d) => d.clamp(1, MAX_DEPTH as i64) as u32,
+        None => MAX_DEPTH,
+    };
+    if let Some(n) = go.mate {
+        let plies = n.clamp(1, MAX_DEPTH as i64 / 2) as u32 * 2;
+        max_depth = max_depth.min(plies);
+        notes.push(format!("go: mate {n} is searched as depth {plies}"));
+    }
+    let depth_bound = go.depth.is_some() || go.mate.is_some();
 
     let mut node_limit: Option<u64> = go.nodes.map(|n| n.max(0) as u64);
     let mut clock = None;
@@ -171,25 +200,56 @@ pub fn limits_from_go(go: &GoParams, side: Color, node_clock: bool) -> Limits {
         }
     }
 
+    if node_clock {
+        if go.movetime.is_some() {
+            notes.push("go: movetime is ignored while NodeClock is on".to_string());
+        }
+        if node_limit.is_none() && !depth_bound && !go.infinite {
+            node_limit = Some(0);
+            notes.push(
+                "go: no node budget for the side to move while NodeClock is on; \
+                 answering without search"
+                    .to_string(),
+            );
+        }
+    }
+
+    let any_clock_parameter = go.wtime.is_some()
+        || go.btime.is_some()
+        || go.winc.is_some()
+        || go.binc.is_some()
+        || go.movestogo.is_some();
     let time = if node_limit.is_some() || node_clock {
         None
     } else if let Some(mt) = go.movetime {
         let t = (mt - MOVE_OVERHEAD_MS.min(mt / 2)).max(1) as u64;
         Some(TimeBudget { soft_ms: t, hard_ms: t })
+    } else if let Some(rem) = remaining {
+        Some(allocate_time(rem, increment, go.movestogo))
+    } else if any_clock_parameter && !depth_bound && !go.infinite {
+        notes.push(
+            "go: no clock for the side to move; using the minimal time budget".to_string(),
+        );
+        Some(allocate_time(0, increment, go.movestogo))
     } else {
-        remaining.map(|rem| allocate_time(rem, increment, go.movestogo))
+        None
     };
 
-    Limits {
-        max_depth: match go.depth {
-            Some(d) => d.clamp(1, MAX_DEPTH as i64) as u32,
-            None => MAX_DEPTH,
+    GoPlan {
+        limits: Limits {
+            max_depth,
+            node_limit,
+            time,
+            infinite: go.infinite,
+            clock,
         },
-        node_limit,
-        time,
-        infinite: go.infinite,
-        clock,
+        notes,
     }
+}
+
+/// `plan_go` without the remarks.
+pub fn limits_from_go(go: &GoParams, side: Color, node_clock: bool) -> Limits {
+    plan_go(go, side, node_clock).limits
 }
 
 /// Wall-clock deadline helper for families. Construct it only from
@@ -296,6 +356,80 @@ mod tests {
         let l = limits_from_go(&go, Color::Black, false);
         assert_eq!(l.node_limit, None);
         assert_eq!(l.time.map(|t| t.hard_ms), Some(2000));
+    }
+
+    #[test]
+    fn node_clock_never_searches_without_a_bound() {
+        // No clock for the mover, no nodes, no depth, not infinite: budget 0.
+        let cases = [
+            GoParams::default(),
+            GoParams { movetime: Some(50), ..GoParams::default() },
+            GoParams { btime: Some(5000), binc: Some(10), ..GoParams::default() },
+            GoParams { winc: Some(100), movestogo: Some(3), ..GoParams::default() },
+        ];
+        for go in &cases {
+            let plan = plan_go(go, Color::White, true);
+            assert_eq!(plan.limits.node_limit, Some(0), "{go:?}");
+            assert_eq!(plan.limits.time, None);
+            assert!(plan.notes.iter().any(|n| n.contains("no node budget")), "{go:?}");
+        }
+        // The same clock is a real budget for the side it belongs to.
+        let go = GoParams { btime: Some(5000), binc: Some(10), ..GoParams::default() };
+        let plan = plan_go(&go, Color::Black, true);
+        assert_eq!(plan.limits.node_limit, Some(5000 / 30 + 7));
+        assert!(plan.notes.is_empty());
+        // Explicit bounds stay what they are: depth, mate, infinite.
+        let go = GoParams { depth: Some(3), btime: Some(5000), ..GoParams::default() };
+        let plan = plan_go(&go, Color::White, true);
+        assert_eq!((plan.limits.node_limit, plan.limits.max_depth), (None, 3));
+        assert!(plan.notes.is_empty());
+        let go = GoParams { infinite: true, ..GoParams::default() };
+        let plan = plan_go(&go, Color::White, true);
+        assert_eq!(plan.limits.node_limit, None);
+        assert!(plan.limits.infinite && plan.notes.is_empty());
+        let go = GoParams { mate: Some(2), ..GoParams::default() };
+        let plan = plan_go(&go, Color::White, true);
+        assert_eq!((plan.limits.node_limit, plan.limits.max_depth), (None, 4));
+    }
+
+    #[test]
+    fn wall_clock_without_the_movers_time_gets_the_minimal_budget() {
+        let cases = [
+            GoParams { btime: Some(1000), binc: Some(10), ..GoParams::default() },
+            GoParams { btime: Some(1000), movestogo: Some(10), ..GoParams::default() },
+            GoParams { winc: Some(5000), ..GoParams::default() },
+            GoParams { movestogo: Some(1), ..GoParams::default() },
+        ];
+        for go in &cases {
+            let plan = plan_go(go, Color::White, false);
+            assert_eq!(plan.limits.node_limit, None, "{go:?}");
+            assert_eq!(plan.limits.time.map(|t| t.hard_ms), Some(1), "{go:?}");
+            assert!(plan.notes.iter().any(|n| n.contains("no clock for the side to move")));
+        }
+        // A `go` without any limit is the UCI "search until stop".
+        let plan = plan_go(&GoParams::default(), Color::White, false);
+        assert_eq!((plan.limits.node_limit, plan.limits.time), (None, None));
+        assert!(plan.notes.is_empty());
+        // Depth or infinite alone are not given a time budget either.
+        let go = GoParams { depth: Some(4), btime: Some(1000), ..GoParams::default() };
+        assert_eq!(plan_go(&go, Color::White, false).limits.time, None);
+        let go = GoParams { infinite: true, btime: Some(1000), ..GoParams::default() };
+        assert_eq!(plan_go(&go, Color::White, false).limits.time, None);
+    }
+
+    #[test]
+    fn mate_is_a_depth_limit() {
+        let go = GoParams { mate: Some(3), ..GoParams::default() };
+        let plan = plan_go(&go, Color::White, false);
+        assert_eq!(plan.limits.max_depth, 6);
+        assert_eq!(plan.notes, vec!["go: mate 3 is searched as depth 6".to_string()]);
+        // The smaller of depth and mate wins; nonsense values are clamped.
+        let go = GoParams { mate: Some(3), depth: Some(2), ..GoParams::default() };
+        assert_eq!(plan_go(&go, Color::White, false).limits.max_depth, 2);
+        let go = GoParams { mate: Some(-7), ..GoParams::default() };
+        assert_eq!(plan_go(&go, Color::White, false).limits.max_depth, 2);
+        let go = GoParams { mate: Some(i64::MAX), ..GoParams::default() };
+        assert_eq!(plan_go(&go, Color::White, false).limits.max_depth, MAX_DEPTH);
     }
 
     #[test]
