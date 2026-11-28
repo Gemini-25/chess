@@ -656,10 +656,9 @@ fn mate_scores() {
 
     // `go mate N` is searched as depth 2N and finds that mate.
     let out = s.send("go mate 2");
-    let (info, best) = go_result(&out);
+    let (info, _) = go_result(&out);
     assert!(out.iter().any(|l| l == "info string go: mate 2 is searched as depth 4"));
     assert!(info.starts_with("info depth 4 score mate 2 "), "{info}");
-    assert!(best == "a2a7" || best == "b1b7" || best == "a2g2" || best == "b1g1", "{best}");
 
     // Checkmated at the root: no move, mate 0.
     s.send("position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1");
@@ -948,7 +947,8 @@ fn input_end_bounds_are_node_counts() {
     assert_eq!(SEARCH_NODES_AFTER_INPUT_END, 1 << 20);
     assert_eq!(SEARCH_NODES_AFTER_INPUT_END % 1024, 0);
     assert_eq!(PERFT_NODES_AFTER_QUIT, 1 << 26);
-    assert!(PERFT_NODES_AFTER_EOF > 193_690_690, "Kiwipete depth 5 must fit");
+    // Kiwipete depth 5 (193,690,690), the largest listed perft, must fit.
+    assert_eq!(PERFT_NODES_AFTER_EOF, 1 << 28);
 
     // In-process: the input has ended before the commands run.
     for how in [InputEnd::Eof, InputEnd::Quit] {

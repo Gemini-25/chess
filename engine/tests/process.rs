@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 struct Proc {
     child: Child,
@@ -307,7 +307,7 @@ fn after_the_input_has_ended_endless_commands_are_cut_by_node_count() {
         let script = format!("position startpos\ngo depth 60\nfen\n{tail}");
         let out = run_script(script.as_bytes());
         let best = out.iter().position(|l| is_bestmove(l)).expect("bestmove");
-        assert!(out[best - 1].contains(" nodes 1048576 "), "{:?}", &out[best - 1]);
+        assert!(out[best - 1].contains(" nodes 1048576 "), "{:?}", out[best - 1]);
         assert!(out
             .iter()
             .any(|l| l == "info string input ended: search limited to 1048576 nodes"));

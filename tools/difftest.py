@@ -1822,10 +1822,15 @@ def reset_and_set(eng, fen):
     accepted = not notes and fen_line != "fen " + chess.STARTING_FEN
     if not notes and fen_line == "fen " + chess.STARTING_FEN:
         # Either the start position itself was sent or it was ignored silently.
-        try:
-            accepted = chess.Board(fen).fen() == chess.STARTING_FEN
-        except ValueError:
-            accepted = False
+        # python-chess cannot decide that: it refuses spellings of the start
+        # position that the engine tolerates (castling letters in another
+        # order, e.g. "QkKq"). So ask the engine again from a different
+        # position: an ignored command leaves that one in place.
+        other = chess.Board()
+        other.push_uci("e2e4")
+        again = eng.batch(["position startpos moves e2e4", "position fen " + fen, "fen"])
+        silent = not again or again[-1] == "fen " + other.fen()
+        accepted = not silent and again[-1] == fen_line and not any(l.startswith("info") for l in again)
     return accepted, notes, fen_line
 
 
