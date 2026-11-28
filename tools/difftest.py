@@ -185,7 +185,45 @@ TRICKY_FENS = [
     "1k6/8/8/8/8/8/8/KB1B1B1B w - - 0 1",
     "k7/8/2r3r1/8/8/2r3r1/8/7K b - - 0 1",
     "3r3r/8/8/R7/4Q2Q/1k6/8/R3K3 w Q - 0 1",
+    # En passant with discovered check / mate, promotions with check and mate.
+    "8/8/8/k2pP2R/8/8/8/4K3 w - d6 0 1",
+    "7k/8/6K1/3pP3/2B5/8/8/B7 w - d6 0 1",
+    "4k3/8/8/8/3pP3/8/8/4K2b b - e3 0 1",
+    "6k1/4P3/5K2/8/8/8/8/8 w - - 0 1",
+    "3r2k1/4P3/6K1/8/8/8/8/8 w - - 0 1",
+    "6k1/4P2p/6pK/8/8/8/8/8 w - - 0 1",
+    "8/8/8/8/8/6k1/4p3/3R2K1 b - - 0 1",
+    # Castling that gives check or mate.
+    "5k2/8/8/8/8/8/8/4K2R w K - 10 30",
+    "3k4/8/8/8/8/8/8/R3K3 w Q - 10 30",
+    "8/8/8/8/8/8/5PPP/4K2k b - - 0 1",
+    "5rkr/5p1p/8/8/8/8/8/4K2R w K - 0 1",
+    "r3k3/8/8/8/8/8/2PPP3/2RK1R2 b q - 0 1",
+    # Disambiguation: file, rank, both; pinned twin (no disambiguation).
+    "k7/8/8/8/N7/8/N7/K3N3 w - - 0 1",
+    "6k1/8/8/1Q3Q2/8/8/1Q3Q2/K7 w - - 0 1",
+    "4k3/8/8/b7/8/2N5/8/2N1K3 w - - 0 1",
+    "1k2r3/8/8/8/8/8/4R3/R3K3 w Q - 0 1",
+    "1k6/8/8/8/1q5R/8/3K4/1R5R w - - 0 1",
+    "2r1k2r/8/8/8/8/8/8/2R1K2R b Kk - 0 1",
+    "kb5b/8/8/8/8/K7/8/1b5b b - - 0 1",
+    "kb6/8/8/8/8/7K/1b6/8 b - - 0 1",
+    "8/1P1P4/8/1N1N4/8/7k/8/K7 w - - 0 1",
+    "N1N5/8/N3N3/8/N3N3/8/2k5/K7 w - - 0 1",
+    # En passant with TWO candidate capturers of which only one is legal
+    # (the square is set, so each capturer needs its own legality test).
+    "2r3k1/8/8/2PpP3/8/8/8/2K5 w - d6 0 1",
+    "6k1/K7/8/2PpP3/8/4b3/8/8 w - d6 0 1",
+    "4r1k1/8/8/2PpP3/4K3/8/8/8 w - d6 0 1",
+    "6k1/8/8/2PpP3/8/8/6b1/2K4B w - d6 0 1",
+    "6k1/8/8/1KPpP2r/8/8/8/8 w - d6 0 1",
+    "6k1/8/8/2PpP3/1K6/8/8/6b1 w - d6 0 1",
+    "6k1/8/1K6/2PpP3/8/4b3/8/8 w - d6 0 1",
+    "3r2k1/8/8/2PpP3/8/8/8/3K4 w - d6 0 1",
+    "6k1/8/8/q1PpP2K/8/8/8/8 w - d6 0 1",
 ]
+# The same en-passant cases with colours reversed.
+TRICKY_FENS += [chess.Board(f).mirror().fen(en_passant="fen") for f in TRICKY_FENS[-9:]]
 
 PIECE_WEIGHTS = [
     (chess.PAWN, 8),
@@ -279,6 +317,7 @@ def synthetic_fen(rng):
                         continue
                     board.set_piece_at(psq, chess.Piece(chess.PAWN, them))
                 if rng.random() < 0.8:
+                    both = rng.random() < 0.4
                     for nf in rng.sample([f - 1, f + 1], 2):
                         if 0 <= nf <= 7:
                             nsq = chess.square(nf, pawn_rank)
@@ -288,7 +327,8 @@ def synthetic_fen(rng):
                                 and chess.popcount(board.occupied_co[us]) < 16
                             ):
                                 board.set_piece_at(nsq, chess.Piece(chess.PAWN, us))
-                                break
+                                if not both:
+                                    break
                 board.ep_square = esq
                 break
 
@@ -485,6 +525,57 @@ def py_divide(board, depth):
     return out
 
 
+def mating_moves(board):
+    out = []
+    for m in list(board.legal_moves):
+        board.push(m)
+        if board.is_checkmate():
+            out.append(m)
+        board.pop()
+    return out
+
+
+def forced_mate_oracle(board, max_moves):
+    """Shortest forced mate for the side to move within `max_moves` (1 or 2)
+    under the league rules (a position whose status is a draw ends the
+    game), or -1 when every move allows a mate in one, else None.
+    Brute force with python-chess; `board` must carry its move stack so that
+    repetitions are seen."""
+    if mating_moves(board):
+        return 1
+    moves = list(board.legal_moves)
+    if not moves:
+        return None
+    # Mated in one: every move leads to a non-drawn position with a mate in one.
+    mated = True
+    for m in moves:
+        board.push(m)
+        ok = oracle_status(board) == "ongoing" and bool(mating_moves(board))
+        board.pop()
+        if not ok:
+            mated = False
+            break
+    if mated:
+        return -1
+    if max_moves < 2:
+        return None
+    for m in moves:
+        board.push(m)
+        forced = oracle_status(board) == "ongoing"
+        if forced:
+            for r in list(board.legal_moves):
+                board.push(r)
+                ok = oracle_status(board) == "ongoing" and bool(mating_moves(board))
+                board.pop()
+                if not ok:
+                    forced = False
+                    break
+        board.pop()
+        if forced:
+            return 2
+    return None
+
+
 def position_id(board):
     """Identity of a position for repetition purposes (python-chess
     semantics): placement, side, clean castling rights, legal ep square."""
@@ -634,6 +725,7 @@ class Game:
         self.stats = collections.Counter()
         self.key_samples = []
         self.last_key = None
+        self.notes = []
 
     # ----- reporting -----
 
@@ -1010,8 +1102,13 @@ class Game:
         legal = oracle_legal(board)
         r = rng.random()
         node_cap = None
+        want_depth = None
         if r < 0.45:
-            go = f"go depth {rng.choice([1, 2, 2, 3])}"
+            # Depth-limited, but with a node cap as a safety net: the
+            # baseline's quiescence search has no depth limit and explodes
+            # on promotion-rich positions (reported as a note, see below).
+            want_depth = rng.choice([1, 2, 2, 3])
+            go = f"go depth {want_depth} nodes {OPTS.depth_node_cap}"
         else:
             node_cap = rng.choice([1, 2, 3, 5, 8, 20, 64, 257, 1000, 1024, 1025, 3000, rng.randint(1, 4000)])
             go = f"go nodes {node_cap}"
@@ -1046,6 +1143,22 @@ class Game:
             self.report("search-nodes-not-monotonic", cmd, "non-decreasing node counts", nodes)
         if node_cap is not None and final["nodes"] > node_cap:
             self.report("search-node-cap", cmd, f"nodes <= {node_cap}", final["nodes"])
+        if want_depth is not None and legal:
+            if final["nodes"] > OPTS.depth_node_cap:
+                self.report("search-node-cap", cmd, f"nodes <= {OPTS.depth_node_cap}", final["nodes"])
+            if final["depth"] > want_depth:
+                self.report("search-depth", cmd, f"depth <= {want_depth}", infos[-1])
+            elif final["depth"] < want_depth:
+                if final["nodes"] >= OPTS.depth_node_cap:
+                    self.stats["search_depth_not_reached_within_cap"] += 1
+                    self.notes.append(
+                        (
+                            f"depth-limited search did not finish within {OPTS.depth_node_cap} nodes (quiescence explosion)",
+                            (board.fen(), go, infos[-1]),
+                        )
+                    )
+                else:
+                    self.report("search-depth", cmd, f"depth {want_depth} reached (node cap not hit)", infos[-1])
         kind, value = final["score"]
         if not legal:
             if best not in ("0000", "(none)"):
@@ -1090,6 +1203,29 @@ class Game:
             self.report("search-mate1-wrong", cmd, f"no mate in one exists (mating moves: {mates})", [infos[-1], lines[-1]])
         if kind == "mate" and value == 0:
             self.report("search-score", cmd, "mate 0 only when the root is checkmated", infos[-1])
+        # Forced mates that a full-width search of the requested depth sees
+        # exactly: mate 1 (depth >= 1), mated in 1 (depth >= 2), mate 2
+        # (depth >= 3). Oracle: brute force under the league's draw rules.
+        if want_depth is not None and final["depth"] == want_depth and want_depth >= 2:
+            oracle = forced_mate_oracle(board, 2 if want_depth >= 3 else 1)
+            self.stats["search_mate_oracle_checks"] += 1
+            if oracle is not None:
+                self.stats[f"search_mate_oracle:{oracle}"] += 1
+            exact = {1: ("mate", 1), 2: ("mate", 2), -1: ("mate", -1)}
+            if oracle is not None and (kind, value) != exact[oracle]:
+                self.report(
+                    "search-mate-missed",
+                    cmd,
+                    f"score mate {oracle} (brute force with python-chess, league draw rules)",
+                    [infos[-1], lines[-1]],
+                )
+            elif oracle is None and (kind, value) in (("mate", 1), ("mate", -1)) + ((("mate", 2),) if want_depth >= 3 else ()):
+                self.report(
+                    "search-mate-wrong",
+                    cmd,
+                    "no such forced mate exists (brute force with python-chess, league draw rules)",
+                    [infos[-1], lines[-1]],
+                )
         if kind == "mate" and value != 0:
             full = 2 * value - 1 if value > 0 else -2 * value
             pv = final["pv"]
@@ -1124,6 +1260,19 @@ class Game:
             return
         if a != b:
             self.report("eval-asymmetric", " ; ".join(cmds), f"eval {a} for both", lines[:2], "colour-flipped position evaluates differently")
+        # Point of view: a crushing material lead of the side to move must
+        # give a positive number (and a crushing deficit a negative one).
+        values = {chess.PAWN: 100, chess.KNIGHT: 300, chess.BISHOP: 300, chess.ROOK: 500, chess.QUEEN: 900}
+        balance = sum(
+            v * (len(board.pieces(pt, board.turn)) - len(board.pieces(pt, not board.turn))) for pt, v in values.items()
+        )
+        if (balance >= 1500 and a <= 0) or (balance <= -1500 and a >= 0):
+            self.report(
+                "eval-pov",
+                "position fen " + board.fen() + " ; eval",
+                f"sign of the side to move's material balance ({balance:+d})",
+                lines[0],
+            )
         want_legal = ("legal " + " ".join(oracle_legal(mirror))).strip()
         if lines[2] != want_legal:
             self.report("legal", "position fen " + mirror.fen() + " ; legal", want_legal, lines[2], "mirrored position")
@@ -1209,7 +1358,7 @@ def run_game(gi):
             ENG.restart()
         except Exception:
             pass
-    return gi, dict(game.stats), game.mismatches, game.key_samples
+    return gi, dict(game.stats), game.mismatches, game.key_samples, game.notes
 
 
 # --------------------------------------------------------------------------
@@ -1251,6 +1400,36 @@ def static_checks(eng):
                         "note": f"{nfields}-field FEN, python-chess valid={board.is_valid()}",
                     }
                 )
+        # Every legal move of the position: SAN, FEN and status afterwards.
+        board = chess.Board(fen)
+        moves = list(board.legal_moves)
+        cmds, want = [], []
+        for m in moves:
+            san = board.san(m)
+            board.push(m)
+            cmds += [f"position fen {fen} moves {m.uci()}", "san", "fen", "status"]
+            want.append(["san " + san, "fen " + board.fen(), "status " + oracle_status(board)])
+            board.pop()
+        lines = eng.batch(cmds) if cmds else []
+        n += len(moves)
+        for i, m in enumerate(moves):
+            got = lines[3 * i : 3 * i + 3]
+            if got != want[i]:
+                out.append(
+                    {
+                        "class": "static-child",
+                        "game": -1,
+                        "kind": "tricky",
+                        "style": "-",
+                        "ply": 0,
+                        "position": f"position fen {fen} moves {m.uci()}",
+                        "oracle_fen": want[i][1][4:],
+                        "command": "san ; fen ; status",
+                        "expected": want[i],
+                        "actual": got,
+                        "note": "",
+                    }
+                )
         board = chess.Board(fen)
         eng.batch(["position fen " + fen])
         for depth in (1, 2, 3):
@@ -1276,6 +1455,433 @@ def static_checks(eng):
     return n, out
 
 
+def static_mm(cls, position, oracle_fen, command, expected, actual, note=""):
+    return {
+        "class": cls,
+        "game": -1,
+        "kind": "static",
+        "style": "-",
+        "ply": 0,
+        "position": position,
+        "oracle_fen": oracle_fen,
+        "command": command,
+        "expected": expected,
+        "actual": actual,
+        "note": note,
+    }
+
+
+def oracle_triplet(board):
+    return [
+        "fen " + board.fen(),
+        ("legal " + " ".join(oracle_legal(board))).strip(),
+        "status " + oracle_status(board),
+    ]
+
+
+def normalised_board(fen):
+    """python-chess board for `fen` with the en-passant square dropped when
+    it is not a possible one (python-chess itself trusts the FEN field and
+    would generate a "capture" of nothing, or of a non-pawn)."""
+    board = chess.Board(fen)
+    board.ep_square = board._valid_ep_square()
+    return board
+
+
+# Positions python-chess parses but that are not legal chess positions, plus
+# syntactically odd spellings. The engine may refuse them (info string) or
+# accept them; it must never crash, and when it accepts a position that
+# python-chess considers valid it must agree with python-chess.
+ODD_FENS = [
+    "8/8/8/8/8/8/8/8 w - - 0 1",
+    "4k3/8/8/8/8/8/8/8 w - - 0 1",
+    "8/8/8/8/8/8/8/4K3 w - - 0 1",
+    "4k3/8/8/8/8/8/8/4KK2 w - - 0 1",
+    "kk6/8/8/8/8/8/8/4K3 b - - 0 1",
+    "4k3/4R3/8/8/8/8/8/4K3 w - - 0 1",
+    "4k3/8/8/8/8/8/3p4/4K3 b - - 0 1",
+    "4k2P/8/8/8/8/8/8/4K3 w - - 0 1",
+    "4k3/8/8/8/8/8/8/p3K3 w - - 0 1",
+    "P3k3/8/8/8/8/8/8/4K2p b - - 0 1",
+    "4k3/pppppppp/p7/8/8/8/8/4K3 w - - 0 1",
+    "4k3/8/8/8/8/P7/PPPPPPPP/4K3 w - - 0 1",
+    "qqqqkqqq/qqqqqqqq/q7/8/8/8/8/4K3 b - - 0 1",
+    "4k3/8/8/8/8/8/QQQQQQQQ/QQQQKQQQ w - - 0 1",
+    "QQQQQQQQ/QQQQQQQQ/QQQQQQQQ/QQQQQQQQ/QQQQQQQQ/QQQQQQQQ/QQQQQQQQ/QQQQkQQK w - - 0 1",
+    "4k3/8/8/8/8/2n1n3/8/3RKR2 w - - 0 1",
+    "4k3/8/8/8/8/3n1n2/4r3/4K3 w - - 0 1",
+    "4k3/8/8/8/1b5b/8/3n1n2/r3K2r w - - 0 1",
+    "R3k2R/3N1N2/8/1B5B/8/8/8/4K3 b - - 0 1",
+    "4k3/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+    "r3k2r/8/8/8/8/8/8/4K3 w KQkq - 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R w qkQK - 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KKQQkkqq - 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R w HAha - 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R w AHah - 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq",
+    "r3k2r/8/8/8/8/8/8/R3K2R w",
+    "r3k2r/8/8/8/8/8/8/R3K2R",
+    "r3k2r/8/8/8/8/8/8/R3K2R  w   KQkq   -   3   7",
+    "\tr3k2r/8/8/8/8/8/8/R3K2R\tw\tKQkq\t-\t3\t7\t",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 extra",
+    "r3k2r/8/8/8/8/8/8/R3K2R W KQkq - 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - -1 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 -1",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - +3 +7",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 0",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - x y",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 1.5 2",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0x10 2",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq e3 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq E6 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq e9 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkq -- 0 1",
+    "r3k2r/9/8/8/8/8/8/R3K2R w KQkq - 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R/8 w KQkq - 0 1",
+    "r3k2r/8/8/8/8/8/8 w KQkq - 0 1",
+    "r3k2r/44/8/8/8/8/8/R3K2R w KQkq - 0 1",
+    "r3k2r/71/8/8/8/8/8/R3K2R w KQkq - 0 1",
+    "r3k2r/08/8/8/8/8/8/R3K2R w KQkq - 0 1",
+    "r3k2r/7/8/8/8/8/8/R3K2R w KQkq - 0 1",
+    "r3k2r/ppppppppp/8/8/8/8/8/R3K2R w KQkq - 0 1",
+    "r3k2r//8/8/8/8/8/R3K2R w KQkq - 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K2R/ w KQkq - 0 1",
+    "/r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+    "r3k2r/8/8/8/8/8/8/R3K1xR w KQkq - 0 1",
+    "4k3/8/8/3nP3/8/8/8/4K3 w - d6 0 1",
+    "4k3/8/8/4P3/8/8/8/4K3 w - d6 0 1",
+    "4k3/3p4/8/3pP3/8/8/8/4K3 w - d6 0 1",
+    "4k3/8/3n4/3pP3/8/8/8/4K3 w - d6 0 1",
+    "4k3/8/8/3pP3/8/8/8/4K3 b - d6 0 1",
+    "4k3/8/8/8/3pP3/8/8/4K3 w - e3 0 1",
+    "4k3/8/8/8/3pP3/8/8/4K3 b - e6 0 1",
+    "4k3/8/8/8/3pP3/8/4N3/4K3 b - e3 0 1",
+    "4k3/8/8/8/3pP3/4N3/8/4K3 b - e3 0 1",
+    "4k3/8/8/8/3pP3/8/8/4K3 b - e4 0 1",
+    "4k3/8/8/8/3pP3/8/8/4K3 b - a1 0 1",
+    "4k3/8/8/8/3pP3/8/8/4K3 b - h8 0 1",
+]
+
+COUNTER_VALUES = [0, 1, 2, 49, 50, 98, 99, 100, 101, 149, 150, 151, 199, 200, 255, 256, 999, 1000, 9999, 32767, 32768, 65535, 65536, 99999, 100000]
+BIG_COUNTERS = [100001, 123456, 2147483647, 2147483648, 4294967295, 4294967296, 9223372036854775807, 18446744073709551616, 10**30]
+
+
+def reset_and_set(eng, fen):
+    """Sends a FEN after resetting to the start position. Returns
+    (accepted, notes, fen line)."""
+    lines = eng.batch(["position startpos", "position fen " + fen, "fen"])
+    notes = [l for l in lines if l.startswith("info")]
+    fen_line = lines[-1] if lines and lines[-1].startswith("fen ") else ""
+    accepted = not notes and fen_line != "fen " + chess.STARTING_FEN
+    if not notes and fen_line == "fen " + chess.STARTING_FEN:
+        # Either the start position itself was sent or it was ignored silently.
+        try:
+            accepted = chess.Board(fen).fen() == chess.STARTING_FEN
+        except ValueError:
+            accepted = False
+    return accepted, notes, fen_line
+
+
+def smoke(eng, fen, out, cls):
+    """Crash / internal-error smoke test of an accepted position."""
+    lines = eng.batch(["position fen " + fen, "legal", "status", "san", "eval", "d"])
+    _, _, total, raw = eng.perft("perft 2")
+    go = eng.go("go nodes 64")
+    go += eng.go("go depth 2 nodes 20000")
+    bad = [l for l in lines + raw + go if "internal error" in l]
+    legal = lines[0].split()[1:] if lines else []
+    best = go[-1].split()[1] if len(go[-1].split()) > 1 else ""
+    if bad:
+        out.append(static_mm(cls, "position fen " + fen, "-", "legal ; status ; san ; eval ; d ; perft 2 ; go nodes 64 ; go depth 2 nodes 20000", "no internal error", bad))
+    elif (legal and best not in legal) or (not legal and best not in ("0000", "(none)")):
+        out.append(static_mm(cls, "position fen " + fen, "-", "go depth 2 nodes 20000", "bestmove from: " + " ".join(legal), go[-1]))
+    return total
+
+
+def ep_field_checks(eng, rng, n_synthetic):
+    """Every square as en-passant field on many positions. The oracle is
+    python-chess with the field validated (board._valid_ep_square())."""
+    out, n = [], 0
+    bases = [chess.STARTING_FEN] + TRICKY_FENS
+    while len(bases) < 1 + len(TRICKY_FENS) + n_synthetic:
+        fen, valid = synthetic_fen(rng)
+        if valid:
+            bases.append(fen)
+    for base in bases:
+        fields = base.split()
+        cmds, want, fens = [], [], []
+        for sq in chess.SQUARE_NAMES:
+            fen = " ".join(fields[:3] + [sq] + fields[4:])
+            board = normalised_board(fen)
+            cmds += ["position startpos", "position fen " + fen, "fen", "legal", "status", "d", "position fen " + board.fen(), "d"]
+            want.append(oracle_triplet(board))
+            fens.append(fen)
+        lines = eng.batch(cmds)
+        # Split the output per FEN: each block ends with the second `key` line.
+        blocks, cur, keys = [], [], 0
+        for l in lines:
+            cur.append(l)
+            if l.startswith("key "):
+                keys += 1
+                if keys == 2:
+                    blocks.append(cur)
+                    cur, keys = [], 0
+        if len(blocks) != 64:
+            out.append(static_mm("ep-field-protocol", "position fen " + base, base, "64 ep-field variants", "64 answer blocks", lines[:6]))
+            continue
+        for fen, w, block in zip(fens, want, blocks):
+            n += 1
+            keylines = [l for l in block if l.startswith("key ")]
+            if block[:3] != w:
+                out.append(
+                    static_mm(
+                        "ep-field",
+                        "position fen " + fen,
+                        w[0][4:],
+                        "fen ; legal ; status",
+                        w,
+                        block[:3],
+                        "en-passant field of the FEN replaced by an arbitrary square; oracle = python-chess with a validated ep square",
+                    )
+                )
+            elif keylines[0] != keylines[1]:
+                out.append(
+                    static_mm(
+                        "ep-field-key",
+                        "position fen " + fen,
+                        w[0][4:],
+                        "d",
+                        keylines[1],
+                        keylines[0],
+                        "hash key differs from the key of the normalised FEN of the same position",
+                    )
+                )
+    return n, out
+
+
+def counter_checks(eng):
+    """Move-counter edge values in the FEN, then one quiet and one zeroing
+    move. Values above 100000 are reported as notes (the engine clamps)."""
+    out, notes, n = [], collections.Counter(), 0
+    bases = [
+        "r3k2r/8/8/8/8/8/8/R3K2R w KQkq -",
+        "r3k2r/8/8/8/8/8/8/R3K2R b KQkq -",
+        "4k3/8/8/8/8/8/4P3/4K2R w K -",
+        "7k/5Q2/6K1/8/8/8/8/8 b - -",
+        "7k/6Q1/6K1/8/8/8/8/8 b - -",
+        "8/8/4k3/8/8/3BK3/8/8 w - -",
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -",
+    ]
+    for base in bases:
+        for hm in COUNTER_VALUES + BIG_COUNTERS:
+            for fm in (COUNTER_VALUES if hm in (0, 99, 100, 65535) else [1, 0, 77]) + (BIG_COUNTERS if hm in (0, 100001) else []):
+                fen = f"{base} {hm} {fm}"
+                board = chess.Board(fen)
+                big = hm > 100000 or fm > 100000
+                moves = list(board.legal_moves)
+                quiet = next((m for m in moves if not board.is_zeroing(m)), None)
+                zero = next((m for m in moves if board.is_zeroing(m)), None)
+                cmds = ["position startpos", "position fen " + fen, "fen", "legal", "status"]
+                want = oracle_triplet(board)
+                for m in (quiet, zero):
+                    if m is not None:
+                        board.push(m)
+                        cmds += [f"position fen {fen} moves {m.uci()}", "fen", "status"]
+                        want += ["fen " + board.fen(), "status " + oracle_status(board)]
+                        board.pop()
+                lines = eng.batch(cmds)
+                n += 1
+                if any("internal error" in l for l in lines):
+                    out.append(static_mm("counter-crash", "position fen " + fen, "-", " ; ".join(cmds[2:]), "no internal error", lines))
+                elif lines != want:
+                    if big:
+                        notes["counter above 100000 answered differently from python-chess (engine clamps)"] += 1
+                        # Still require sane behaviour: accepted, same board, same legal moves.
+                        if len(lines) != len(want) or lines[1] != want[1] or lines[0].split()[:5] != want[0].split()[:5]:
+                            out.append(static_mm("counter-big", "position fen " + fen, want[0][4:], " ; ".join(cmds[2:]), want, lines, "beyond the clamp: board / legal moves must still be right"))
+                    else:
+                        out.append(static_mm("counter", "position fen " + fen, want[0][4:], " ; ".join(cmds[2:]), want, lines))
+    return n, out, notes
+
+
+FUZZ_ALPHABET = "pnbrqkPNBRQK12345678/ wb-KQkqabcdefgh09"
+
+
+def mutate_fen(rng, fen):
+    fields = fen.split()
+    op = rng.randrange(12)
+    if not fields or len(fen) < 2:
+        return fen
+    if len(fields) < 4 and op in (4, 5, 6, 7):
+        op = rng.choice([1, 2, 3])
+    if op == 0:  # replace a character of the board
+        b = list(fields[0])
+        b[rng.randrange(len(b))] = rng.choice("pnbrqkPNBRQK12345678/")
+        fields[0] = "".join(b)
+    elif op == 1:  # delete a character anywhere
+        i = rng.randrange(len(fen))
+        return fen[:i] + fen[i + 1 :]
+    elif op == 2:  # insert a character anywhere
+        i = rng.randrange(len(fen) + 1)
+        return fen[:i] + rng.choice(FUZZ_ALPHABET) + fen[i:]
+    elif op == 3:  # replace a character anywhere
+        i = rng.randrange(len(fen))
+        return fen[:i] + rng.choice(FUZZ_ALPHABET) + fen[i + 1 :]
+    elif op == 4:  # flip the side to move
+        fields[1] = "b" if fields[1] == "w" else "w"
+    elif op == 5:  # random castling field
+        k = rng.randint(0, 4)
+        fields[2] = "".join(rng.sample("KQkq", k)) or "-"
+        if rng.random() < 0.3:
+            fields[2] = "".join(rng.choice("KQkqAHah-") for _ in range(rng.randint(1, 5)))
+    elif op == 6:  # random en-passant field
+        fields[3] = rng.choice(chess.SQUARE_NAMES + ["-", "-", "e", "3", "e33", "z9"])
+    elif op == 7 and len(fields) >= 5:  # counters
+        vals = ["0", "1", "50", "99", "100", "101", "300", "-1", "+4", "007", "1e3", "x", "4294967296", "99999999999999999999", ""]
+        fields[4] = rng.choice(vals)
+        if len(fields) >= 6 and rng.random() < 0.5:
+            fields[5] = rng.choice(vals)
+        fields = [f for f in fields if f != ""]
+    elif op == 8:  # drop trailing fields
+        fields = fields[: rng.randint(1, len(fields))]
+    elif op == 9:  # move one piece to another square (keeps the syntax valid)
+        try:
+            board = chess.Board(fen)
+        except ValueError:
+            return fen
+        sqs = list(chess.SquareSet(board.occupied))
+        if sqs:
+            a = rng.choice(sqs)
+            piece = board.remove_piece_at(a)
+            board.set_piece_at(rng.randrange(64), piece)
+        return board.fen(en_passant="fen")
+    elif op == 10:  # add a random piece
+        try:
+            board = chess.Board(fen)
+        except ValueError:
+            return fen
+        board.set_piece_at(rng.randrange(64), chess.Piece(rng.randint(1, 6), rng.random() < 0.5))
+        return board.fen(en_passant="fen")
+    else:  # swap two ranks / duplicate a field
+        ranks = fields[0].split("/")
+        if len(ranks) >= 2:
+            i, j = rng.sample(range(len(ranks)), 2)
+            ranks[i], ranks[j] = ranks[j], ranks[i]
+            fields[0] = "/".join(ranks)
+        if rng.random() < 0.2:
+            fields.insert(rng.randrange(len(fields)), rng.choice(fields))
+    return " ".join(fields)
+
+
+def classify_and_check_fen(eng, fen, out, notes, examples, perft_check):
+    """One FEN through both parsers. Returns a short class name."""
+    try:
+        py = chess.Board(fen)
+        py_ok = True
+    except ValueError:
+        py, py_ok = None, False
+    nfields = len(fen.split())
+    accepted, info, fen_line = reset_and_set(eng, fen)
+    if any("internal error" in l for l in info):
+        out.append(static_mm("fen-crash", "position fen " + fen, "-", "position fen", "accepted or 'info string invalid fen'", info))
+        return "crash"
+    if not accepted and not info:
+        out.append(static_mm("fen-silently-ignored", "position fen " + fen, "-", "position fen ; fen", "accepted or an info string note", fen_line))
+        return "silent"
+    if accepted and info:
+        out.append(static_mm("fen-accepted-with-note", "position fen " + fen, "-", "position fen ; fen", "either a note or a new position", info + [fen_line]))
+    if not py_ok:
+        if accepted:
+            notes["engine accepts a FEN that python-chess refuses to parse"] += 1
+            examples["tolerated"].append((fen, fen_line))
+            smoke(eng, fen, out, "fen-crash")
+            return "tolerated"
+        return "both-reject"
+    valid = py.is_valid()
+    if not accepted:
+        fields = fen.split()
+        if valid and len(fields) >= 3 and any(c not in "KQkq-" for c in fields[2]):
+            notes["Shredder-FEN castling letters (python-chess accepts them) refused by the engine"] += 1
+            return "rejected"
+        if valid and any(not (f.isascii() and f.isdigit()) for f in fields[4:6]):
+            notes["counter that only Python's int() accepts (e.g. '+4') refused by the engine"] += 1
+            return "rejected"
+        if valid and 4 <= nfields <= 6:
+            out.append(
+                static_mm(
+                    "valid-fen-rejected",
+                    "position fen " + fen,
+                    py.fen(),
+                    "position fen",
+                    "accepted (python-chess: valid position)",
+                    info,
+                )
+            )
+            return "valid-rejected"
+        if valid:
+            notes[f"valid position with {nfields} FEN field(s) refused (the brief asks for 4 to 6 fields)"] += 1
+        else:
+            notes["position python-chess parses but calls invalid is refused by the engine"] += 1
+            examples["refused-invalid"].append((fen, str(py.status()), info[0] if info else ""))
+        return "rejected"
+    board = normalised_board(fen)
+    lines = eng.batch(["position fen " + fen, "fen", "legal", "status"])
+    want = oracle_triplet(board)
+    if (board.halfmove_clock > 100000 or board.fullmove_number > 100000) and lines != want:
+        # The engine clamps both counters at 100000; everything else must agree.
+        notes["counter above 100000 answered differently from python-chess (engine clamps)"] += 1
+        clamped = board.copy(stack=False)
+        clamped.halfmove_clock = min(board.halfmove_clock, 100000)
+        clamped.fullmove_number = min(board.fullmove_number, 100000)
+        want = oracle_triplet(clamped)
+    if valid or board.is_valid():
+        if lines != want:
+            out.append(static_mm("valid-fen-differs", "position fen " + fen, want[0][4:], "fen ; legal ; status", want, lines))
+        elif perft_check:
+            div, order, total, raw = eng.perft("perft 2")
+            w = py_perft(board, 2)
+            if total != w:
+                out.append(static_mm("static-perft", "position fen " + fen, want[0][4:], "perft 2", w, total if total is not None else raw[-3:]))
+        smoke(eng, fen, out, "fen-crash")
+        return "valid-ok"
+    # Accepted although python-chess calls the position invalid.
+    notes["engine accepts a position python-chess calls invalid (" + str(py.status()).replace("Status.", "") + ")"] += 1
+    if lines != want:
+        examples["odd-differs"].append((fen, str(py.status()), want, lines))
+        notes["... and answers differently from python-chess there (see examples)"] += 1
+    smoke(eng, fen, out, "fen-crash")
+    return "odd-accepted"
+
+
+def fen_checks(eng, rng, n_fuzz):
+    out, notes, n = [], collections.Counter(), 0
+    examples = collections.defaultdict(list)
+    classes = collections.Counter()
+    def one(fen, perft_check):
+        try:
+            classes[classify_and_check_fen(eng, fen, out, notes, examples, perft_check)] += 1
+        except EngineError as e:
+            out.append(static_mm("engine-crash-or-hang", "position fen " + fen, "-", "fen ; legal ; status ; perft 2 ; go", "engine alive and answering", str(e)))
+            classes["crash"] += 1
+            eng.restart()
+
+    for fen in ODD_FENS:
+        one(fen, True)
+        n += 1
+    bases = [chess.STARTING_FEN] + TRICKY_FENS
+    for _ in range(60):
+        bases.append(synthetic_fen(rng)[0])
+    for i in range(n_fuzz):
+        fen = rng.choice(bases)
+        for _ in range(rng.choice([1, 1, 1, 2, 3])):
+            fen = mutate_fen(rng, fen)
+        if not fen.strip() or not fen.isascii() or "moves" in fen.split():
+            continue
+        one(fen, i % 4 == 0)
+        n += 1
+    return n, out, notes, examples, classes
+
+
 # --------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------
@@ -1296,6 +1902,7 @@ def main():
     ap.add_argument("--illegal-per-check", type=int, default=8)
     ap.add_argument("--search-rate", type=float, default=0.015, help="per-ply rate of the search sanity check")
     ap.add_argument("--eval-rate", type=float, default=0.02, help="per-ply rate of the eval mirror check")
+    ap.add_argument("--depth-node-cap", type=int, default=300000, help="node cap added to `go depth D` searches")
     ap.add_argument("--fuzz-fens", type=int, default=4000, help="mutated FENs in the static fuzz")
     ap.add_argument("--no-static", action="store_true", help="skip the static checks")
     ap.add_argument("--timeout", type=float, default=60.0, help="seconds without engine output = hang")
@@ -1312,13 +1919,34 @@ def main():
     mismatches = []
     stats = collections.Counter()
 
-    eng = Engine(args.engine, timeout=args.timeout)
-    try:
-        n_static, static_mm = static_checks(eng)
-    finally:
-        eng.close()
-    stats["static_checks"] = n_static
-    mismatches.extend(static_mm)
+    notes = collections.Counter()
+    examples = collections.defaultdict(list)
+    if not args.no_static:
+        srng = random.Random(f"{args.seed}/static")
+        eng = Engine(args.engine, timeout=args.timeout)
+        try:
+            n_static, static_out = static_checks(eng)
+            stats["static_checks"] = n_static
+            mismatches.extend(static_out)
+            n, out = ep_field_checks(eng, srng, 150)
+            stats["static_ep_field_checks"] = n
+            mismatches.extend(out)
+            n, out, nt = counter_checks(eng)
+            stats["static_counter_checks"] = n
+            mismatches.extend(out)
+            notes.update(nt)
+            n, out, nt, ex, classes = fen_checks(eng, srng, args.fuzz_fens)
+            for k, v in ex.items():
+                examples[k].extend(v)
+            stats["static_fen_fuzz_checks"] = n
+            for k, v in classes.items():
+                stats["fuzz:" + k] = v
+            mismatches.extend(out)
+            notes.update(nt)
+        except EngineError as e:
+            mismatches.append(static_mm("engine-crash-or-hang", "(static checks)", "-", "-", "engine alive and answering", str(e)))
+        finally:
+            eng.close()
 
     key_by_pos = {}
     pos_by_key = {}
@@ -1326,9 +1954,12 @@ def main():
     done = 0
     ctx = multiprocessing.get_context("spawn" if os.name == "nt" else "fork")
     with ctx.Pool(args.jobs, initializer=worker_init, initargs=(args,)) as pool:
-        for gi, gstats, gmm, samples in pool.imap_unordered(run_game, range(args.games), chunksize=4):
+        for gi, gstats, gmm, samples, gnotes in pool.imap_unordered(run_game, range(args.games), chunksize=4):
             stats.update(gstats)
             mismatches.extend(gmm)
+            for title, example in gnotes:
+                notes[title] += 1
+                examples.setdefault(title, []).append(example)
             for pid, key in samples:
                 if key_by_pos.setdefault(pid, key) != key:
                     cross.append((pid, key_by_pos[pid], key))
@@ -1389,9 +2020,26 @@ def main():
                 print(f"    actual     : {m['actual']}")
                 if m["note"]:
                     print(f"    note       : {m['note']}")
+    if notes:
+        print("\nnotes (differences that are NOT counted as mismatches):")
+        for k in sorted(notes):
+            print(f"  {notes[k]:6d} x {k}")
+        for name in sorted(examples):
+            print(f"  examples '{name}':")
+            for ex in examples[name][: args.max_examples]:
+                print(f"    {ex}")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
-            json.dump({"stats": stats, "mismatches": mismatches}, f, indent=1)
+            json.dump(
+                {
+                    "stats": stats,
+                    "mismatches": mismatches,
+                    "notes": notes,
+                    "examples": {k: v[:50] for k, v in examples.items()},
+                },
+                f,
+                indent=1,
+            )
     return 1 if mismatches else 0
 
 
