@@ -312,11 +312,16 @@ def referee_pack_level(players):
 
 
 def referee_profile_for(base_referee, players):
-    """The referee profile of one game (see `referee_pack_level`)."""
+    """The referee profile of one game (see `referee_pack_level`).
+
+    The rule only raises the pack level: a base referee that already carries
+    a higher level (a measurement tool's own referee for players that use
+    the pack without being awakened) keeps it. The configured referee has no
+    pack, so league games are judged exactly as the rule says."""
     level = referee_pack_level(players)
     result = copy.deepcopy(base_referee)
     result["referee"] = True
-    if level > 0:
+    if level > pack_level(result):
         talent = dict(result.get("talent") or {})
         talent.setdefault("stage", 0)
         talent.setdefault("flaw", "none")

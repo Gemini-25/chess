@@ -495,6 +495,15 @@ class SignatureStyleTest(unittest.TestCase):
         stage1 = profiles.make_profile("g", talent=profiles.talent_block(1, pack=3))
         self.assertNotIn("talent", profiles.referee_profile_for(base, [stage1, standard]))
 
+    def test_the_rule_never_lowers_the_pack_of_the_given_referee(self):
+        base = dict(profiles.test_profiles()["referee"])
+        base["talent"] = profiles.talent_block(0, 3, "none")
+        weak2 = profiles.make_profile("w2", talent=profiles.talent_block(2, pack=0))
+        self.assertEqual(profiles.referee_profile_for(base, [weak2])["talent"]["pack_level"], 3)
+        self.assertEqual(profiles.referee_profile_for(base, [])["talent"]["pack_level"], 3)
+        plain = profiles.test_profiles()["referee"]
+        self.assertEqual(profiles.referee_profile_for(plain, [weak2])["talent"]["pack_level"], 2)
+
 
 # -- referee flip sample ------------------------------------------------------------------
 
