@@ -1,4 +1,5 @@
-//! Transposition table of the alpha-beta family.
+//! Transposition table (shared by the families; moved here from
+//! `alphabeta::tt`, which re-exports it).
 //!
 //! One entry per slot, always replaced (only the stored move survives when
 //! the same position is stored again without one). The number of entries is
@@ -168,7 +169,7 @@ mod tests {
 
     #[test]
     fn entry_size() {
-        assert_eq!(std::mem::size_of::<Entry>(), super::super::params::TT_ENTRY_BYTES);
+        assert_eq!(std::mem::size_of::<Entry>(), crate::family::common::setup::TT_ENTRY_BYTES);
     }
 
     #[test]

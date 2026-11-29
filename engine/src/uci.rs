@@ -46,7 +46,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::eval::{self, EvalParams};
 use crate::family::{
     self, EngineOptions, Family, Score, SearchInfo, SearchMonitor, SearchRequest, SearchResult,
     BASE_BUDGET_MAX, BASE_BUDGET_MIN, DEFAULT_BASE_BUDGET,
@@ -521,30 +520,21 @@ impl Engine {
     /// Milestone 1 evaluator, every other family the full evaluation with
     /// the parameters of the profile).
     ///
-    /// `eval trace`: the full evaluation with the parameters of the profile
-    /// broken down by group, as `trace ...` lines, followed by the `eval`
-    /// line of that evaluation.
+    /// `eval trace`: the family's evaluation broken down by group
+    /// (`Family::eval_trace`; by default the full evaluation with the
+    /// parameters of the profile), as `trace ...` lines, followed by the
+    /// `eval` line of that evaluation.
     fn cmd_eval(&mut self, rest: &str) {
         let trace = rest.split_whitespace().next() == Some("trace");
         if trace {
-            let params = EvalParams::from_profile(&self.profile);
-            let t = eval::eval_trace(&self.pos, &params);
-            self.say(&format!(
-                "trace positional {} endgame {}",
-                params.positional(),
-                params.endgame()
-            ));
-            for line in t.lines() {
+            let (lines, value) = self.family.eval_trace(&self.pos, &self.profile);
+            for line in lines {
                 self.say(&format!("trace {line}"));
             }
-            self.say(&format!("eval {}", t.side_to_move));
+            self.say(&format!("eval {value}"));
             return;
         }
-        let value = if self.profile.family == family::baseline::NAME {
-            eval::simple::evaluate(&self.pos)
-        } else {
-            eval::evaluate(&self.pos, &EvalParams::from_profile(&self.profile))
-        };
+        let value = self.family.static_eval(&self.pos, &self.profile);
         self.say(&format!("eval {value}"));
     }
 
@@ -835,7 +825,9 @@ impl Engine {
 
     /// Parses the arguments of `go`. `Err` carries the note for a command
     /// that must be ignored; `Ok` may carry notes about skipped tokens.
-    fn parse_go(rest: &str) -> Result<(GoParams, Vec<String>), String> {
+    /// `searchmoves`: the family honours `go searchmoves` (otherwise the
+    /// move list is skipped with a note).
+    fn parse_go(rest: &str, searchmoves: bool) -> Result<(GoParams, Vec<String>), String> {
         let tokens: Vec<&str> = rest.split_whitespace().collect();
         let mut go = GoParams::default();
         let mut notes = Vec::new();
@@ -871,14 +863,20 @@ impl Engine {
                     }
                 }
                 "searchmoves" => {
-                    notes.push("go: 'searchmoves' is not supported; ignored".to_string());
-                    // Skip the move list that follows.
-                    while tokens
-                        .get(i + 1)
-                        .map(|t| t.len() >= 4 && crate::types::parse_square(t.get(0..2).unwrap_or("")).is_some())
-                        .unwrap_or(false)
-                    {
+                    if !searchmoves {
+                        notes.push("go: 'searchmoves' is not supported; ignored".to_string());
+                    }
+                    // The move list that follows: every token that looks
+                    // like a move (checked against the position later).
+                    let mut list = Vec::new();
+                    while let Some(t) = tokens.get(i + 1).filter(|t| {
+                        t.len() >= 4 && crate::types::parse_square(t.get(0..2).unwrap_or("")).is_some()
+                    }) {
+                        list.push(t.to_string());
                         i += 1;
+                    }
+                    if searchmoves {
+                        go.searchmoves.get_or_insert_with(Vec::new).extend(list);
                     }
                 }
                 _ => notes.push(format!("go: ignored token {}", sanitize(tok))),
@@ -889,7 +887,7 @@ impl Engine {
     }
 
     fn cmd_go(&mut self, seq: u64, rest: &str) {
-        let (go, notes) = match Engine::parse_go(rest) {
+        let (go, notes) = match Engine::parse_go(rest, self.family.supports_searchmoves()) {
             Ok(parsed) => parsed,
             Err(note) => {
                 self.shared.mark_finished(seq);
@@ -925,8 +923,29 @@ impl Engine {
         for note in &plan.notes {
             self.say(&format!("info string {note}"));
         }
-        let limits = plan.limits;
+        let mut limits = plan.limits;
         let legal = self.pos.legal_moves();
+        if let Some(list) = &go.searchmoves {
+            // Only legal moves restrict the root; with none left, nothing
+            // is restricted.
+            let mut only: Vec<Move> = Vec::new();
+            for text in list {
+                match self.pos.parse_uci_move(text) {
+                    Some(m) => {
+                        if !only.contains(&m) {
+                            only.push(m);
+                        }
+                    }
+                    None => self.say(&format!(
+                        "info string go: searchmoves {} is not legal; ignored",
+                        sanitize(text)
+                    )),
+                }
+            }
+            if !only.is_empty() {
+                limits.searchmoves = Some(only);
+            }
+        }
         let start = Instant::now();
 
         let (outcome, cut_after_input_end) = {

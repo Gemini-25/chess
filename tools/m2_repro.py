@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Milestone 2 reproducibility run.
+"""Reproducibility run of one family (milestone 2: alpha-beta; milestone 3: --family X).
 
 The same games (random profiles, fixed seeds) are played four times:
 
@@ -16,8 +16,11 @@ nothing is adjudicated, so D games run on to a natural end).
 
     .venv/bin/python tools/m2_repro.py --games 100 --jobs 3
 
-Resumable. Writes reports/m2-repro.md. The "combined fingerprint" in the
-report can be compared between Windows and Linux.
+    .venv/bin/python tools/m2_repro.py --family planner --games 100 --jobs 3   (reports/m3-repro-planner.md)
+
+Resumable. Writes reports/m2-repro.md (alpha-beta) or
+reports/m3-repro-<family>.md. The "combined fingerprint" in the report can
+be compared between Windows and Linux.
 """
 
 import hashlib
@@ -191,7 +194,7 @@ def main(argv=None):
     adjudicated = sum(1 for entry in a.values() if entry["game"]["termination"].startswith("adjudication"))
 
     lines = measure.header_lines(
-        "마일스톤 2 재현성 리포트",
+        measure.tool_title(ctx, "마일스톤 2 재현성 리포트", "재현성 리포트"),
         ctx,
         len(all_games),
         extra=[("가문", ctx.family_name()), ("각성 프로필 비율", f"{args.talent_permille / 10:.0f}%")],

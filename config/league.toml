@@ -17,10 +17,16 @@ average_moves = 60
 
 [budget.exchange_rate]
 # Budget multiplier per family (spec: 0.25 .. 4, measured in milestone 3).
+# The four new families keep the placeholder 1.0 until they are calibrated:
+# tools/m3_rates.py plays every family's standard player at 0.25 .. 4 times
+# the budget (all rates set to 1.0 while it measures), links the curve to the
+# standard alpha-beta player at 1x and proposes the multiplier at which the
+# family's rating equals that player's, with a 95% interval
+# (reports/m3-rates.md). The proposal is copied here by hand together with a
+# reference to the report; tools/m3_balance.py then checks the result.
 default = 1.0
 alphabeta = 1.0
 baseline = 1.0
-# Placeholders until the families exist.
 mcts = 1.0
 human = 1.0
 knowledge = 1.0
@@ -64,6 +70,44 @@ stage3 = 2.0
 stage1 = 1.0
 stage2 = 1.0
 stage3 = 2.0
+
+# The new families start from the default values; each is calibrated by the
+# talent verification of its family (tools/m2_talent.py --family <name>
+# --calibrate 2|3).
+[talent.budget_mult.human]
+stage1 = 1.0
+stage2 = 1.0
+stage3 = 2.0
+
+[talent.budget_mult.knowledge]
+stage1 = 1.0
+stage2 = 1.0
+stage3 = 2.0
+
+[talent.budget_mult.mcts]
+stage1 = 1.0
+stage2 = 1.0
+stage3 = 2.0
+
+[talent.budget_mult.planner]
+stage1 = 1.0
+stage2 = 1.0
+stage3 = 2.0
+
+[talent.pack_level.default]
+# Family pack strength (pack_level 0..3) per awakening stage. The spec gives
+# the pack a strength: a family whose talent would need a budget multiplier
+# below 1 lowers its pack strength instead (tools/m2_talent.py --pack2 /
+# --pack3 measure other strengths). A [talent.pack_level.<family>] block
+# overrides these values for one family once its talent verification has
+# confirmed them.
+stage2 = 2
+stage3 = 3
+
+[families]
+# The families of the league, in display order. The milestone 3 tools use
+# this list when --families is not given (or is "league").
+league = ["alphabeta", "human", "knowledge", "mcts", "planner"]
 
 [referee]
 profile = "profiles/test/referee.json"

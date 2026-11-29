@@ -18,10 +18,21 @@
 //!
 //! Families: `baseline` (Milestone 1: plain alpha-beta on the simple
 //! evaluation; kept unchanged as a fixed point of reference) and
-//! `alphabeta` (the league's alpha-beta family, driven by the profile).
+//! `alphabeta` (the league's alpha-beta family, driven by the profile) and
+//! `human` (selective search, Shannon type B, on the alpha-beta parts) and
+//! `knowledge` (a heavy evaluation and a shallow search whose ordering
+//! evaluates the child positions) and `mcts` (Monte Carlo tree search
+//! with integers only, leaves valued by the quiescence search) and
+//! `planner` (a plan chosen from the position and kept for a few moves,
+//! preferred by an alpha-beta search).
 
 pub mod alphabeta;
 pub mod baseline;
+pub mod common;
+pub mod human;
+pub mod knowledge;
+pub mod mcts;
+pub mod planner;
 
 use crate::limits::Limits;
 use crate::position::Position;
@@ -182,16 +193,53 @@ pub trait Family {
     fn node_allowance(&self, _profile: &Profile, remaining: i64, increment: i64) -> u64 {
         crate::limits::node_allowance(remaining, increment)
     }
+
+    /// The static evaluation of `pos` as the player of `profile` sees it
+    /// (UCI `eval`), from the side to move's point of view. A referee
+    /// profile always gets the full alpha-beta evaluation, whatever the
+    /// family (the default: the full evaluation with the profile's
+    /// parameters, which for the referee are those of the referee).
+    fn static_eval(&self, pos: &Position, profile: &Profile) -> i32 {
+        crate::eval::evaluate(pos, &crate::eval::EvalParams::from_profile(profile))
+    }
+
+    /// UCI `eval trace`: the `trace ...` lines (without the prefix) and the
+    /// value of the final `eval` line. The default is `full_eval_trace`
+    /// (the full evaluation with the profile's parameters, broken down by
+    /// group).
+    fn eval_trace(&self, pos: &Position, profile: &Profile) -> (Vec<String>, i32) {
+        full_eval_trace(pos, profile)
+    }
+
+    /// Whether the family honours `go searchmoves` (`Limits::searchmoves`).
+    /// When it does not, the UCI layer ignores the move list with a note.
+    fn supports_searchmoves(&self) -> bool {
+        true
+    }
+}
+
+/// The full evaluation with the parameters of `profile`, broken down by
+/// group: the lines of `Family::eval_trace` by default.
+pub fn full_eval_trace(pos: &Position, profile: &Profile) -> (Vec<String>, i32) {
+    let params = crate::eval::EvalParams::from_profile(profile);
+    let t = crate::eval::eval_trace(pos, &params);
+    let mut lines = vec![format!("positional {} endgame {}", params.positional(), params.endgame())];
+    lines.extend(t.lines());
+    (lines, t.side_to_move)
 }
 
 /// Names of all families compiled into this binary.
-pub const FAMILY_NAMES: &[&str] = &[baseline::NAME, alphabeta::NAME];
+pub const FAMILY_NAMES: &[&str] = &[baseline::NAME, alphabeta::NAME, human::NAME, knowledge::NAME, mcts::NAME, planner::NAME];
 
 /// Creates a family by name.
 pub fn create(name: &str) -> Option<Box<dyn Family>> {
     match name {
         baseline::NAME => Some(Box::new(baseline::Baseline::new())),
         alphabeta::NAME => Some(Box::new(alphabeta::AlphaBeta::new())),
+        human::NAME => Some(Box::new(human::Human::new())),
+        knowledge::NAME => Some(Box::new(knowledge::Knowledge::new())),
+        mcts::NAME => Some(Box::new(mcts::Mcts::new())),
+        planner::NAME => Some(Box::new(planner::Planner::new())),
         _ => None,
     }
 }

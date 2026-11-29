@@ -33,14 +33,14 @@ use super::super::ordering::{
     mvv_lva, pick_next, piece_to, score_noisy, NO_PIECE_TO, SCORE_BAD_CAPTURE, SCORE_CAPTURE,
     SCORE_COUNTER_MOVE, SCORE_KILLER, SCORE_TT_MOVE, SCORE_UNDER_PROMOTION,
 };
-use super::super::tt::{score_from_tt, score_to_tt, Bound};
+use crate::family::common::tt::{score_from_tt, score_to_tt, Bound};
 use super::{
     lmr_reduction, lmr_reduction_deep, Searcher, INFINITY, LMR_MIN_DEPTH, LMR_MIN_MOVES,
     MAX_QUIETS_TRACKED, NULL_DEEP_DEPTH, NULL_MIN_DEPTH, NULL_REDUCTION,
 };
 
 /// "No static evaluation" (the side to move is in check).
-pub(super) const EVAL_NONE: i32 = INFINITY + 1;
+pub(crate) const EVAL_NONE: i32 = INFINITY + 1;
 
 /// Reverse futility pruning: up to this depth, with this margin per ply.
 const RFP_MAX_DEPTH: i32 = 7;
@@ -89,18 +89,18 @@ const HISTORY_LMR_DIVISOR: i32 = 8000;
 
 /// What the pack remembers per ply of the current line.
 #[derive(Clone, Copy)]
-pub(super) struct Frame {
+pub(crate) struct Frame {
     /// Static evaluation of the node (`EVAL_NONE` in check).
-    pub(super) static_eval: i32,
+    pub(crate) static_eval: i32,
     /// Move left out of the search of this node (singular extensions).
-    pub(super) excluded: Move,
+    pub(crate) excluded: Move,
     /// (piece, destination) index of the move made from this node
     /// (`NO_PIECE_TO` for a null move).
-    pub(super) cont: usize,
+    pub(crate) cont: usize,
 }
 
 impl Frame {
-    pub(super) const EMPTY: Frame =
+    pub(crate) const EMPTY: Frame =
         Frame { static_eval: EVAL_NONE, excluded: Move::NULL, cont: NO_PIECE_TO };
 }
 

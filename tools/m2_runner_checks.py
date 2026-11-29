@@ -371,10 +371,14 @@ class Env:
         # The checks compute budgets by hand with talent multipliers 4x and
         # 16x, so they pin those values instead of reading the shipped
         # defaults (which calibration changes).
+        # Every family row of the shipped table is pinned too (milestone 3
+        # adds rows for the new families).
         pinned = {"stage1": 1.0, "stage2": 4.0, "stage3": 16.0}
+        shipped = self.Config.load().data.get("talent", {}).get("budget_mult", {})
+        rows = {name: dict(pinned) for name in set(shipped) | {"default", "alphabeta"}}
         merged = {
             "budget": {"base_budget": int(base_budget or self.b)},
-            "talent": {"budget_mult": {"default": dict(pinned), "alphabeta": dict(pinned)}},
+            "talent": {"budget_mult": rows},
         }
         for section, values in overrides.items():
             merged.setdefault(section, {}).update(values)

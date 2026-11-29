@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::types::Color;
+use crate::types::{Color, Move};
 
 /// Deepest nominal search depth any family may be asked for.
 pub const MAX_DEPTH: u32 = 100;
@@ -35,6 +35,8 @@ pub struct GoParams {
     pub mate: Option<i64>,
     pub infinite: bool,
     pub perft: Option<i64>,
+    /// `go searchmoves m1 m2 ...` as written (UCI text, not yet checked).
+    pub searchmoves: Option<Vec<String>>,
 }
 
 /// What the clock values of a `go` command count.
@@ -78,6 +80,10 @@ pub struct Limits {
     pub infinite: bool,
     /// The mover's raw clock, when the `go` command carried one.
     pub clock: Option<ClockInfo>,
+    /// `go searchmoves`: only these root moves may be played (`None`: all
+    /// legal moves). The UCI layer keeps only legal moves and leaves this
+    /// `None` when none is left.
+    pub searchmoves: Option<Vec<Move>>,
 }
 
 impl Limits {
@@ -89,6 +95,7 @@ impl Limits {
             time: None,
             infinite: false,
             clock: None,
+            searchmoves: None,
         }
     }
 
@@ -255,6 +262,7 @@ pub fn plan_go_with(
             time,
             infinite: go.infinite,
             clock,
+            searchmoves: None,
         },
         notes,
     }

@@ -4,7 +4,7 @@
 //! speed, mating technique) are integration tests in `tests/eval*.rs`.
 
 #[path = "../../tests/support/mirror.rs"]
-mod mirror;
+pub(super) mod mirror;
 
 use super::endgame::{rules_for_level, Rule, SCALE_NORMAL};
 use super::*;
@@ -980,4 +980,47 @@ fn positional_sense_maps_onto_the_upper_ladder() {
         let changed = SAMPLE.iter().filter(|fen| evaluate(&pos(fen), &lower) != evaluate(&pos(fen), &upper));
         assert!(changed.count() >= 2, "ability {} changes too few sample positions", ability + 1);
     }
+}
+
+/// `NoExtra` is the plain evaluation; an extra's terms go through the
+/// group weights like every other term, its adjustment comes after the
+/// endgame rules and before the clamp, and the trace agrees.
+#[test]
+fn evaluation_extras() {
+    struct Bonus;
+    impl EvalExtra for Bonus {
+        fn add_terms(&self, _pos: &Position, terms: &Terms<'_>, tally: &mut Tally) {
+            // Reads the maps: a constant for White, one per attacked square
+            // of Black's king ring for Black.
+            let ring_hits = (terms.king_ring[1] & terms.att_all[0]).count_ones() as i32;
+            tally.group[Group::Material.index()][0] += score::s(100, 100);
+            tally.group[Group::Material.index()][1] += score::s(ring_hits, ring_hits);
+        }
+    }
+    struct Doubled;
+    impl EvalExtra for Doubled {
+        fn adjust(&self, _pos: &Position, white: i32) -> i32 {
+            white * 2
+        }
+    }
+    let params = no_rules();
+    for fen in [
+        "r2q1rk1/pp2bppp/2n1bn2/3p4/3P4/2NBBN2/PP3PPP/R2Q1RK1 w - - 4 11",
+        "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 4 4",
+        "8/5pk1/6p1/8/8/6P1/5PK1/8 w - - 0 1",
+    ] {
+        let p = pos(fen);
+        let plain = evaluate(&p, &params);
+        assert_eq!(evaluate_with(&p, &params, &NoExtra), plain);
+        assert_eq!(trace_with(&p, &params, &NoExtra), eval_trace(&p, &params));
+        let t = trace_with(&p, &params, &Bonus);
+        assert_eq!(t.side_to_move, evaluate_with(&p, &params, &Bonus));
+        let white_gain = t.white - eval_trace(&p, &params).white;
+        assert!((60..=100).contains(&white_gain), "{fen}: {white_gain}");
+        let doubled = evaluate_with(&p, &params, &Doubled);
+        assert_eq!(doubled, (2 * plain).clamp(-EVAL_LIMIT, EVAL_LIMIT));
+    }
+    // The clamp still holds after an adjustment.
+    let won = pos("4k3/8/8/8/8/8/8/QQQ1K3 w - - 0 1");
+    assert_eq!(evaluate_with(&won, &EvalParams::full(), &Doubled), EVAL_LIMIT.min(2 * evaluate(&won, &EvalParams::full())));
 }

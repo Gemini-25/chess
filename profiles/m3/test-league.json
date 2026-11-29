@@ -1,0 +1,365 @@
+{
+  "meta": {
+    "note": "trial league of milestone 3: one player per family and level, personality 0",
+    "families": [
+      "alphabeta",
+      "human",
+      "knowledge",
+      "mcts",
+      "planner"
+    ],
+    "levels": [
+      5,
+      10,
+      15
+    ],
+    "referee": "profiles/test/referee.json"
+  },
+  "players": [
+    {
+      "name": "alphabeta-all5",
+      "family": "alphabeta",
+      "abilities": {
+        "calc": 5,
+        "vision": 5,
+        "focus": 5,
+        "mental": 5,
+        "opening": 5,
+        "endgame": 5,
+        "positional": 5,
+        "memory": 5,
+        "diligence": 5
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "alphabeta-standard",
+      "family": "alphabeta",
+      "abilities": {
+        "calc": 10,
+        "vision": 10,
+        "focus": 10,
+        "mental": 10,
+        "opening": 10,
+        "endgame": 10,
+        "positional": 10,
+        "memory": 10,
+        "diligence": 10
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "alphabeta-all15",
+      "family": "alphabeta",
+      "abilities": {
+        "calc": 15,
+        "vision": 15,
+        "focus": 15,
+        "mental": 15,
+        "opening": 15,
+        "endgame": 15,
+        "positional": 15,
+        "memory": 15,
+        "diligence": 15
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "human-all5",
+      "family": "human",
+      "abilities": {
+        "calc": 5,
+        "vision": 5,
+        "focus": 5,
+        "mental": 5,
+        "opening": 5,
+        "endgame": 5,
+        "positional": 5,
+        "memory": 5,
+        "diligence": 5
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "human-standard",
+      "family": "human",
+      "abilities": {
+        "calc": 10,
+        "vision": 10,
+        "focus": 10,
+        "mental": 10,
+        "opening": 10,
+        "endgame": 10,
+        "positional": 10,
+        "memory": 10,
+        "diligence": 10
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "human-all15",
+      "family": "human",
+      "abilities": {
+        "calc": 15,
+        "vision": 15,
+        "focus": 15,
+        "mental": 15,
+        "opening": 15,
+        "endgame": 15,
+        "positional": 15,
+        "memory": 15,
+        "diligence": 15
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "knowledge-all5",
+      "family": "knowledge",
+      "abilities": {
+        "calc": 5,
+        "vision": 5,
+        "focus": 5,
+        "mental": 5,
+        "opening": 5,
+        "endgame": 5,
+        "positional": 5,
+        "memory": 5,
+        "diligence": 5
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "knowledge-standard",
+      "family": "knowledge",
+      "abilities": {
+        "calc": 10,
+        "vision": 10,
+        "focus": 10,
+        "mental": 10,
+        "opening": 10,
+        "endgame": 10,
+        "positional": 10,
+        "memory": 10,
+        "diligence": 10
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "knowledge-all15",
+      "family": "knowledge",
+      "abilities": {
+        "calc": 15,
+        "vision": 15,
+        "focus": 15,
+        "mental": 15,
+        "opening": 15,
+        "endgame": 15,
+        "positional": 15,
+        "memory": 15,
+        "diligence": 15
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "mcts-all5",
+      "family": "mcts",
+      "abilities": {
+        "calc": 5,
+        "vision": 5,
+        "focus": 5,
+        "mental": 5,
+        "opening": 5,
+        "endgame": 5,
+        "positional": 5,
+        "memory": 5,
+        "diligence": 5
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "mcts-standard",
+      "family": "mcts",
+      "abilities": {
+        "calc": 10,
+        "vision": 10,
+        "focus": 10,
+        "mental": 10,
+        "opening": 10,
+        "endgame": 10,
+        "positional": 10,
+        "memory": 10,
+        "diligence": 10
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "mcts-all15",
+      "family": "mcts",
+      "abilities": {
+        "calc": 15,
+        "vision": 15,
+        "focus": 15,
+        "mental": 15,
+        "opening": 15,
+        "endgame": 15,
+        "positional": 15,
+        "memory": 15,
+        "diligence": 15
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "planner-all5",
+      "family": "planner",
+      "abilities": {
+        "calc": 5,
+        "vision": 5,
+        "focus": 5,
+        "mental": 5,
+        "opening": 5,
+        "endgame": 5,
+        "positional": 5,
+        "memory": 5,
+        "diligence": 5
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "planner-standard",
+      "family": "planner",
+      "abilities": {
+        "calc": 10,
+        "vision": 10,
+        "focus": 10,
+        "mental": 10,
+        "opening": 10,
+        "endgame": 10,
+        "positional": 10,
+        "memory": 10,
+        "diligence": 10
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    },
+    {
+      "name": "planner-all15",
+      "family": "planner",
+      "abilities": {
+        "calc": 15,
+        "vision": 15,
+        "focus": 15,
+        "mental": 15,
+        "opening": 15,
+        "endgame": 15,
+        "positional": 15,
+        "memory": 15,
+        "diligence": 15
+      },
+      "personality": {
+        "aggression": 0,
+        "materialism": 0,
+        "structure": 0,
+        "trade": 0,
+        "contempt": 0,
+        "budget_habit": 0
+      }
+    }
+  ]
+}

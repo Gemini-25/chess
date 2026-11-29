@@ -1448,7 +1448,7 @@ def malformed_values(tmpdir):
     values = [
         ("empty object", "{}"),
         ("missing family", '{"abilities":{"vision":3}}'),
-        ("unknown family", '{"family":"mcts"}'),
+        ("unknown family", '{"family":"no-such-family"}'),
         ("family number", '{"family":3}'),
         ("family empty", '{"family":""}'),
         ("family null", '{"family":null}'),

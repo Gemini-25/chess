@@ -316,6 +316,62 @@ impl Position {
         self.stack.iter().map(|u| u.mv).collect()
     }
 
+    /// The last move made on this object (`Move::NULL` for a null move),
+    /// `None` when none was made since it was set up. The alpha-beta search
+    /// does not use it.
+    #[inline]
+    pub fn last_move(&self) -> Option<Move> {
+        self.stack.last().map(|u| u.mv)
+    }
+
+    /// Zobrist key of the position this object was set up with (every move
+    /// taken back).
+    pub fn start_key(&self) -> u64 {
+        self.stack.first().map(|u| u.key).unwrap_or(self.key)
+    }
+
+    /// Would the legal move `m` give check? Answered without making the
+    /// move: direct checks, discovered checks, the rook of a castling move,
+    /// en-passant captures (both pawns leave their squares) and promotions
+    /// (by the new piece). The search of the alpha-beta family does not use
+    /// it (it makes the move and asks `in_check`).
+    pub fn gives_check(&self, m: Move) -> bool {
+        let us = self.side;
+        let them = us.flip();
+        let ksq = self.king_square(them);
+        let from = m.from_sq();
+        let to = m.to_sq();
+        let fl = m.flag();
+        let moving = (self.board[from as usize] % 6) as usize;
+        let landing = m.promotion().map(|p| p.index()).unwrap_or(moving);
+
+        // Occupancy and our pieces by type after the move.
+        let mut occ = (self.occupied() & !bit(from)) | bit(to);
+        let mut ours = self.by_type;
+        for bb in ours.iter_mut() {
+            *bb &= self.by_color[us.index()] & !bit(from);
+        }
+        ours[landing] |= bit(to);
+        if fl == flag::EN_PASSANT {
+            let cap_sq = match us {
+                Color::White => to - 8,
+                Color::Black => to + 8,
+            };
+            occ &= !bit(cap_sq);
+        } else if fl == flag::KING_CASTLE || fl == flag::QUEEN_CASTLE {
+            let (rf, rt) = if fl == flag::KING_CASTLE { (to + 1, to - 1) } else { (to - 2, to + 1) };
+            occ = (occ & !bit(rf)) | bit(rt);
+            ours[ROOK] = (ours[ROOK] & !bit(rf)) | bit(rt);
+        }
+
+        let bq = ours[BISHOP] | ours[QUEEN];
+        let rq = ours[ROOK] | ours[QUEEN];
+        (pawn_attacks(them, ksq) & ours[PAWN]) != 0
+            || (knight_attacks(ksq) & ours[KNIGHT]) != 0
+            || (bq != 0 && bishop_attacks(ksq, occ) & bq != 0)
+            || (rq != 0 && rook_attacks(ksq, occ) & rq != 0)
+    }
+
     /// Zobrist key computed from scratch (for verification).
     pub fn compute_key(&self) -> u64 {
         let mut key = 0u64;
@@ -774,5 +830,77 @@ impl Position {
 impl std::fmt::Debug for Position {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Position({})", self.to_fen())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::SplitMix64;
+
+    /// `gives_check` agrees with making the move and asking `in_check`, on
+    /// random games (with a bias toward captures, promotions and checks)
+    /// and on positions full of special moves.
+    #[test]
+    fn gives_check_matches_make_move() {
+        let starts = [
+            START_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+            "4k3/8/8/2KPp2r/8/8/8/8 w - e6 0 1",
+            "3k4/8/8/8/8/8/8/R3K2R w KQ - 0 1",
+            "r3k2r/8/8/8/8/8/8/4K3 b kq - 0 1",
+            "8/1P4k1/8/8/8/8/6p1/4K3 w - - 0 1",
+        ];
+        let mut rng = SplitMix64::new(20_261_129);
+        let mut checked = 0u64;
+        let mut checks = 0u64;
+        let mut round = 0usize;
+        while checked < 100_000 {
+            let mut pos = Position::from_fen(starts[round % starts.len()]).unwrap();
+            round += 1;
+            for _ in 0..120 {
+                let legal = pos.legal_moves();
+                if legal.is_empty() {
+                    break;
+                }
+                for &m in legal.as_slice() {
+                    let mut after = pos.clone();
+                    after.make_move(m);
+                    let expect = after.in_check();
+                    assert_eq!(pos.gives_check(m), expect, "{} in {}", m.to_uci(), pos.to_fen());
+                    checked += 1;
+                    checks += expect as u64;
+                }
+                let moves = legal.as_slice();
+                let special: Vec<Move> = moves
+                    .iter()
+                    .copied()
+                    .filter(|&m| m.is_capture() || m.is_promotion() || pos.gives_check(m))
+                    .collect();
+                let m = if !special.is_empty() && rng.below(3) == 0 {
+                    special[rng.below(special.len() as u64) as usize]
+                } else {
+                    moves[rng.below(moves.len() as u64) as usize]
+                };
+                pos.make_move(m);
+            }
+        }
+        assert!(checks > 2_000, "only {checks} checking moves among {checked}");
+    }
+
+    #[test]
+    fn start_key_is_the_key_before_the_first_move() {
+        let mut pos = Position::startpos();
+        let start = pos.key();
+        assert_eq!(pos.start_key(), start);
+        for uci in ["e2e4", "e7e5", "g1f3"] {
+            let m = pos.parse_uci_move(uci).unwrap();
+            pos.make_move(m);
+            assert_eq!(pos.start_key(), start);
+        }
+        assert_ne!(pos.key(), start);
     }
 }

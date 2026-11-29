@@ -1,9 +1,10 @@
-//! The personality choice at the root.
+//! The personality choice at the root (the spec's second layer), shared by
+//! every family.
 //!
-//! The search hands over its best move together with the candidates: the
+//! A search hands over its best move together with the candidates: the
 //! other root moves whose own score is within the style window of the best
-//! move (see `search::Searcher::style_pass`). Among the best move and the
-//! candidates the player plays the move with the highest
+//! move (alpha-beta finds them with `Searcher::style_pass`). Among the best
+//! move and the candidates the player plays the move with the highest
 //! `eval::style_affinity`; ties go to the earlier move in search order, and
 //! the best move comes first. A neutral personality has affinity 0 for
 //! every move and therefore always plays the best move.
@@ -11,12 +12,146 @@
 //! When a candidate is played, the reported score and line are those of the
 //! candidate (its own search score, at most the style window below the best
 //! score), so that `bestmove` always is the first move of the reported line.
+//!
+//! The choice is off (`StyleOff`) when the player's own score is beyond
+//! `STYLE_MAX_ABS_SCORE_CP`, when a mate is in sight, when there is only one
+//! legal move and when no move could be compared with the best one.
 
 use crate::eval::{style_affinity, Personality};
+use crate::family::MATE_BOUND;
 use crate::position::Position;
 use crate::types::Move;
 
-use super::search::{Outcome, StyleOutcome};
+use super::driver::CoreOutcome;
+
+/// The personality choice is switched off when the player's own score is
+/// beyond this many centipawns (either way); mate scores are beyond it.
+pub const STYLE_MAX_ABS_SCORE_CP: i32 = 200;
+/// The candidate pass runs only while the search has used at most
+/// `allowance / STYLE_PASS_BUDGET_DIVISOR` nodes of the move.
+pub const STYLE_PASS_BUDGET_DIVISOR: u64 = 4;
+
+/// A root move whose own score is within the style window of the best move.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StyleCandidate {
+    pub mv: Move,
+    /// The player's own score of the move: the result of the candidate
+    /// search, lowered to what deeper iterations found. At least
+    /// `best - window` and never above the best score.
+    pub score: i32,
+    /// The line the candidate search found, starting with `mv`.
+    pub pv: Vec<Move>,
+}
+
+/// Why the personality choice did not take place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleOff {
+    /// Exactly one legal move.
+    Forced,
+    /// No candidate pass could run within its share of the budget, so no
+    /// move was compared with the best.
+    Depth,
+    /// The player's own score is beyond `STYLE_MAX_ABS_SCORE_CP`.
+    Score,
+    /// A mate is in sight (for either side).
+    Mate,
+}
+
+impl StyleOff {
+    pub const fn name(self) -> &'static str {
+        match self {
+            StyleOff::Forced => "forced",
+            StyleOff::Depth => "depth",
+            StyleOff::Score => "score",
+            StyleOff::Mate => "mate",
+        }
+    }
+}
+
+/// What the search knows about the alternatives to its best move.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StyleOutcome {
+    /// The search ran without the candidate pass (the referee).
+    Disabled,
+    Off(StyleOff),
+    /// The candidates that are still within the window of the final best
+    /// score, in search order. The best move itself is not in the list.
+    On {
+        /// Iteration of the candidate pass (the depth the candidates were
+        /// compared with the best move at).
+        depth: u32,
+        /// Final score of the best move.
+        best_score: i32,
+        /// Style window in centipawns.
+        window: i32,
+        candidates: Vec<StyleCandidate>,
+    },
+}
+
+/// Result of the latest candidate pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StylePass {
+    pub depth: u32,
+    /// Best move of that iteration with its score and line.
+    pub best: StyleCandidate,
+    pub candidates: Vec<StyleCandidate>,
+}
+
+/// What the personality may choose from, given the final best move and
+/// its score: the candidates of the latest pass (and the best move of
+/// that pass, when a deeper iteration replaced it) that are still within
+/// the window of the final score. A move is struck out when its own
+/// score from the pass is below `score - window`, or when a deeper
+/// iteration searched it and found it below `score - window`.
+///
+/// `enabled`: the search ran the candidate pass at all; `root_count`: the
+/// number of root moves; `root_of(mv)`: the depth and score of the latest
+/// search of root move `mv` (`None` when it is not a root move).
+pub fn strike_out(
+    enabled: bool,
+    root_count: usize,
+    pass: Option<StylePass>,
+    window_cp: i32,
+    best_move: Move,
+    score: i32,
+    root_of: impl Fn(Move) -> Option<(u32, i32)>,
+) -> StyleOutcome {
+    if !enabled {
+        return StyleOutcome::Disabled;
+    }
+    if root_count < 2 {
+        return StyleOutcome::Off(StyleOff::Forced);
+    }
+    if score.abs() >= MATE_BOUND {
+        return StyleOutcome::Off(StyleOff::Mate);
+    }
+    if score.abs() > STYLE_MAX_ABS_SCORE_CP {
+        return StyleOutcome::Off(StyleOff::Score);
+    }
+    let Some(pass) = pass else {
+        return StyleOutcome::Off(StyleOff::Depth);
+    };
+    let window = window_cp.max(0);
+    let floor = score - window;
+    let mut candidates = Vec::new();
+    for mut c in std::iter::once(pass.best).chain(pass.candidates) {
+        if c.mv == best_move || c.score < floor {
+            continue;
+        }
+        let Some((root_depth, root_score)) = root_of(c.mv) else {
+            continue;
+        };
+        if root_depth > pass.depth {
+            if root_score < floor {
+                continue;
+            }
+            c.score = c.score.min(root_score);
+        }
+        c.score = c.score.min(score);
+        candidates.push(c);
+    }
+    StyleOutcome::On { depth: pass.depth, best_score: score, window, candidates }
+}
 
 /// The move a search ends with after the personality had its say.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +177,7 @@ pub fn preferred(
     candidates: &[Move],
 ) -> Option<usize> {
     #[cfg(feature = "tuning")]
-    if super::params::tuning::choice_off() {
+    if crate::family::alphabeta::params::tuning::choice_off() {
         return None;
     }
     let mut top = style_affinity(pos, best, personality);
@@ -58,7 +193,7 @@ pub fn preferred(
 }
 
 /// Applies the personality to the outcome of a search of `pos`.
-pub fn choose(pos: &Position, personality: &Personality, outcome: &Outcome) -> Choice {
+pub fn choose(pos: &Position, personality: &Personality, outcome: &CoreOutcome) -> Choice {
     let keep = |note: Option<String>| Choice {
         best_move: outcome.best_move,
         score: outcome.score,
@@ -98,7 +233,7 @@ pub fn choose(pos: &Position, personality: &Personality, outcome: &Outcome) -> C
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::family::alphabeta::search::{RootMove, StopReason, StyleCandidate, StyleOff};
+    use crate::family::common::driver::StopReason;
 
     /// Two Knights Defence after 1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6.
     const ITALIAN: &str = "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4";
@@ -107,9 +242,9 @@ mod tests {
         pos.parse_uci_move(uci).unwrap()
     }
 
-    fn outcome(pos: &Position, best: &str, style: StyleOutcome) -> Outcome {
+    fn outcome(pos: &Position, best: &str, style: StyleOutcome) -> CoreOutcome {
         let best = mv(pos, best);
-        Outcome {
+        CoreOutcome {
             best_move: best,
             score: 30,
             pv: vec![best],
@@ -118,7 +253,6 @@ mod tests {
             style_nodes: 150,
             depth: 5,
             stop: StopReason::Nodes,
-            root_moves: Vec::<RootMove>::new(),
             style,
         }
     }

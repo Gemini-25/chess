@@ -1,0 +1,23 @@
+{
+  "name": "all5",
+  "family": "planner",
+  "abilities": {
+    "calc": 5,
+    "vision": 5,
+    "focus": 5,
+    "mental": 5,
+    "opening": 5,
+    "endgame": 5,
+    "positional": 5,
+    "memory": 5,
+    "diligence": 5
+  },
+  "personality": {
+    "aggression": 0,
+    "materialism": 0,
+    "structure": 0,
+    "trade": 0,
+    "contempt": 0,
+    "budget_habit": 0
+  }
+}

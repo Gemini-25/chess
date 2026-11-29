@@ -380,11 +380,19 @@ def remove_signature_style(profile):
     return result
 
 
-def random_profile(rng, name, family=DEFAULT_FAMILY, talent_permille=400):
+def random_profile(rng, name, family=DEFAULT_FAMILY, talent_permille=400, families=None):
     """A profile drawn from the whole range (stability and repro tests).
 
     Abilities 1..20, personality -200..200, and with probability
     `talent_permille` an awakening stage 1..3 with a random flaw and pack.
+    With `families` (a list of names) the family is drawn from that list
+    as well; the draw comes last, so everything else of this profile equals
+    the profile drawn with a fixed family from the same generator state.
+    The family draw does use one more number, so every later draw from
+    `rng` (the second profile, the opening, the tournament and armageddon
+    draws of a stability game) differs from a fixed-family run. Without
+    `families` no extra number is drawn (the profiles of milestone 2 runs
+    stay as they were).
     """
     profile = {
         "name": name,
@@ -398,11 +406,28 @@ def random_profile(rng, name, family=DEFAULT_FAMILY, talent_permille=400):
         pack = rng.randint(0, 3) if stage >= 2 else 0
         window = rng.randint(20, 50) if rng.chance(300) else STYLE_WINDOWS[stage]
         profile["talent"] = talent_block(stage, pack, flaw, window)
+    if families:
+        profile["family"] = rng.choice(list(families))
     return profile
 
 
+TEST_PLAYER_NAMES = (
+    "standard",
+    "all5",
+    "all15",
+    "perfect",
+    "attacker",
+    "materialist",
+    "awakened2",
+    "awakened3",
+)
+
+
 def test_profiles(family=DEFAULT_FAMILY):
-    """The eight test players of milestone 2 plus the referee."""
+    """The eight test players of milestone 2 in `family`, plus the referee.
+
+    The referee is always the alpha-beta referee, whatever `family` says
+    (spec "심판 엔진": an alpha-beta profile with every ability at 20)."""
     players = {
         "standard": make_profile("standard", family, 10),
         "all5": make_profile("all5", family, 5),
@@ -434,5 +459,22 @@ def test_profiles(family=DEFAULT_FAMILY):
             )
         ),
     }
-    players["referee"] = make_profile("referee", family, 20, referee=True)
+    players["referee"] = make_profile("referee", DEFAULT_FAMILY, 20, referee=True)
     return players
+
+
+def personality_player(name, family, axis_values, level=10):
+    """A player with every ability at `level` and the given personality
+    values (hundredths), e.g. {"aggression": 200}."""
+    return make_profile(name, family, level, personality_values=dict(axis_values))
+
+
+def noise_free(profile):
+    """A copy with focus and mental at 20: the engine adds no noise then
+    (design note docs/m3-families.md 3.3)."""
+    result = copy.deepcopy(profile)
+    block = dict(result.get("abilities") or {})
+    block["focus"] = 20
+    block["mental"] = 20
+    result["abilities"] = block
+    return result

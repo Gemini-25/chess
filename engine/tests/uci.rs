@@ -388,8 +388,8 @@ fn profile_option() {
     assert_eq!(s.engine.family_name(), "baseline");
 
     // Unknown family and broken JSON are reported; the old profile stays.
-    let out = s.ask(r#"setoption name Profile value {"family": "mcts"}"#);
-    assert!(out.starts_with("info string profile error: unknown family 'mcts'"), "{out}");
+    let out = s.ask(r#"setoption name Profile value {"family": "no-such-family"}"#);
+    assert!(out.starts_with("info string profile error: unknown family 'no-such-family'"), "{out}");
     let out = s.ask(r#"setoption name Profile value {"family": "#);
     assert!(out.starts_with("info string profile error: "), "{out}");
     let out = s.ask("setoption name Profile value /no/such/dir/profile.json");
@@ -597,6 +597,44 @@ fn go_with_bad_arguments() {
     assert_eq!(nodes_of(&go_result(&out).0), 0);
     let out = s.send("go depth -5 nodes 100000");
     assert_eq!(field(&go_result(&out).0, "depth"), Some("1"));
+}
+
+#[test]
+fn league_families_honour_searchmoves() {
+    let mut s = Session::new();
+    let players = [
+        r#"{"family": "alphabeta", "abilities": {"opening": 1}}"#,
+        // Book moves and the referee are restricted as well.
+        r#"{"family": "alphabeta", "abilities": {"opening": 20}}"#,
+        r#"{"family": "alphabeta", "referee": true, "talent": {"pack_level": 3}}"#,
+    ];
+    for profile in players {
+        assert!(s.send(&format!("setoption name Profile value {profile}")).is_empty());
+        s.send("position startpos moves e2e4 e7e5");
+        let out = s.send("go nodes 3000 searchmoves a2a3 h2h3");
+        let (info, best) = go_result(&out);
+        assert!(["a2a3", "h2h3"].contains(&best.as_str()), "{profile}: {out:?}");
+        assert!(field(&info, "pv").is_some());
+        assert!(!out.iter().any(|l| l.contains("not supported")), "{out:?}");
+        // Moves that are not legal here are reported and left out.
+        let out = s.send("go nodes 500 searchmoves e2e4 b1c3 e1e2");
+        assert!(out.iter().any(|l| l == "info string go: searchmoves e2e4 is not legal; ignored"));
+        assert!(!out.iter().any(|l| l.contains("searchmoves b1c3")));
+        let (_, best) = go_result(&out);
+        assert!(["b1c3", "e1e2"].contains(&best.as_str()), "{profile}: {out:?}");
+        // Nothing legal left: the whole position is searched.
+        let out = s.send("go nodes 500 searchmoves e2e4 a7a5");
+        assert_eq!(out.iter().filter(|l| l.contains("is not legal; ignored")).count(), 2);
+        let (info, _) = go_result(&out);
+        assert_eq!(nodes_of(&info), if profile.contains("20") { 0 } else { 500 });
+    }
+    // The same search without searchmoves is unchanged by the option.
+    s.send(r#"setoption name Profile value {"family": "alphabeta", "abilities": {"opening": 1}}"#);
+    s.send("position startpos moves e2e4 e7e5");
+    let plain = strip_volatile(&s.send("go nodes 2000"));
+    s.send("ucinewgame");
+    let again = strip_volatile(&s.send("go nodes 2000"));
+    assert_eq!(plain, again);
 }
 
 #[test]

@@ -19,6 +19,8 @@
 //! * `--openings FILE`: JSON with `{"openings": [{"fen": ...}, ...]}`; every
 //!   opening is played twice with colours swapped (`--skip K`: start with
 //!   opening number K, to split a long match into several runs);
+//! * `--no-swap`: every opening is played once, A moving first (for
+//!   endgame conversion checks); `--print-games` prints every result;
 //! * a game ends by the rules, by adjudication (both players see at least
 //!   `--resign` centipawns for the same side on 6 plies in a row; or, after
 //!   ply 120, both within 10 centipawns of zero on 16 plies in a row) or as
@@ -32,6 +34,11 @@
 //!
 //! * `--no-style-choice` (tuning builds only): nobody deviates from its
 //!   best move, which isolates the evaluation side of a personality.
+//!
+//! * `--mcts KEY=VALUE` (tuning builds only, repeatable): changes a knob
+//!   of the MCTS family for both players (`count=rewalk|leafonly`,
+//!   `reuse=0|1`, `expand=0|1`, `mix=<permille>`, `cpuct=<n>`, `fpu=<n>`;
+//!   see `family::mcts::tuning`).
 //!
 //! Everything is deterministic for a given command line; `--threads` only
 //! changes how fast the same games are played.
@@ -64,6 +71,8 @@ struct Args {
     max_plies: usize,
     resign: i32,
     hash: u32,
+    no_swap: bool,
+    print_games: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -85,6 +94,8 @@ fn parse_args() -> Result<Args, String> {
         max_plies: 400,
         resign: 700,
         hash: 16,
+        no_swap: false,
+        print_games: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -111,10 +122,15 @@ fn parse_args() -> Result<Args, String> {
             "--hash" => args.hash = value()?.parse().map_err(|_| "bad --hash")?,
             "--pack-mask" => set_pack_mask(&value()?)?,
             "--no-style-choice" => set_choice_off()?,
+            "--mcts" => set_mcts_knob(&value()?)?,
+            "--no-swap" => args.no_swap = true,
+            "--print-games" => args.print_games = true,
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    args.games = args.games.max(2) & !1;
+    if !args.no_swap {
+        args.games = args.games.max(2) & !1;
+    }
     args.threads = args.threads.clamp(1, 2);
     Ok(args)
 }
@@ -149,6 +165,17 @@ fn set_choice_off() -> Result<(), String> {
 #[cfg(not(feature = "tuning"))]
 fn set_choice_off() -> Result<(), String> {
     Err("--no-style-choice needs a build with --features tuning".to_string())
+}
+
+/// Tuning builds only: one knob of the MCTS family.
+#[cfg(feature = "tuning")]
+fn set_mcts_knob(spec: &str) -> Result<(), String> {
+    cec_engine::family::mcts::tuning::set(spec)
+}
+
+#[cfg(not(feature = "tuning"))]
+fn set_mcts_knob(_spec: &str) -> Result<(), String> {
+    Err("--mcts needs a build with --features tuning".to_string())
 }
 
 fn load_openings(path: &str) -> Result<Vec<String>, String> {
@@ -353,7 +380,11 @@ fn main() {
                 if g >= args.games {
                     break;
                 }
-                let fen = &openings[(args.skip + g / 2) % openings.len()];
+                let fen = if args.no_swap {
+                    &openings[(args.skip + g) % openings.len()]
+                } else {
+                    &openings[(args.skip + g / 2) % openings.len()]
+                };
                 let options = EngineOptions {
                     hash_mb: args.hash,
                     node_clock: args.clock.is_some(),
@@ -361,7 +392,7 @@ fn main() {
                     seed: args.seed.wrapping_mul(1_000_003).wrapping_add(g as u64),
                     base_budget,
                 };
-                let a_is_white = g % 2 == 0;
+                let a_is_white = if args.no_swap { fen.split(' ').nth(1) != Some("b") } else { g % 2 == 0 };
                 let budget = |mult: u64| {
                     let b = args.clock.unwrap_or(0) as i64;
                     (30 * b * mult as i64 / 1000, b * mult as i64 / 2000)
@@ -375,6 +406,9 @@ fn main() {
                     (2 - s, p)
                 };
                 plies_total.fetch_add(plies, Ordering::SeqCst);
+                if args.print_games {
+                    println!("game {g}: {} for A after {plies} plies ({fen})", ["loss", "draw", "win"][score as usize]);
+                }
                 if let Ok(mut r) = results.lock() {
                     r[g] = score;
                 }

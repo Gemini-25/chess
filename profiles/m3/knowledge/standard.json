@@ -1,0 +1,23 @@
+{
+  "name": "standard",
+  "family": "knowledge",
+  "abilities": {
+    "calc": 10,
+    "vision": 10,
+    "focus": 10,
+    "mental": 10,
+    "opening": 10,
+    "endgame": 10,
+    "positional": 10,
+    "memory": 10,
+    "diligence": 10
+  },
+  "personality": {
+    "aggression": 0,
+    "materialism": 0,
+    "structure": 0,
+    "trade": 0,
+    "contempt": 0,
+    "budget_habit": 0
+  }
+}

@@ -91,9 +91,11 @@
 ```
 engine/                 Rust 크레이트 (패키지 이름 cec-engine)
   src/                  규칙, 수 생성, UCI, 노드 시계, 계열 인터페이스
-    family/             계열 구현: baseline (마일스톤 1 기준점), alphabeta (리그용 알파베타 가문)
-    eval/               평가 함수 (마일스톤 1 간단판과 리그용 전체 평가)
-  tests/                통합 테스트 (perft, 규칙, UCI, 실제 프로세스 구동, 알파베타 가문)
+    family/             계열 구현: baseline (마일스톤 1 기준점), alphabeta (리그용 알파베타 가문),
+                        common (가문 공용 부품), human (인간형), knowledge (지식형), mcts (MCTS 직관파),
+                        planner (계획형)
+    eval/               평가 함수 (마일스톤 1 간단판과 리그용 전체 평가, 지식형의 무거운 항목, 계획형의 계획)
+  tests/                통합 테스트 (perft, 규칙, UCI, 실제 프로세스 구동, 알파베타·인간형·지식형·MCTS·계획형 가문)
     data/tactics.epd    전술 문제 40개 (스톡피시로 고르고 확인한 것)
   examples/             개발용 대국 도구 (abmatch: 프로필 두 개의 맞대결, evalmatch: 평가 비교)
 tools/
@@ -103,7 +105,8 @@ tools/
   rules_cases.py        손으로 만든 규칙 예외 사례와 추가 perft (개발용)
   oracle_check.py       python-chess 와 규칙 교차 검증, 간단판 (개발용)
   gen_magics.rs         매직 비트보드 상수 생성기 (개발용, 한 번만 실행)
-  m2_*.py               마일스톤 2 측정 도구 8종 (아래 "측정 도구" 참고)
+  m2_*.py               마일스톤 2 측정 도구 8종 (아래 "측정 도구" 참고). --family 로 다른 가문도 잼
+  m3_*.py               마일스톤 3 측정 도구 (환율, 가문 균형, 시험 리그, 가문 구별, 성향, 계획형 통계, 시험 선수)
   m2_engine_checks.py   알파베타 가문의 UCI 견고성·재현성·노드 장부 검사 (개발용)
   m2_runner_checks.py   실행기 검사: 예산, 판정, 엔진 오류, 이벤트, 재개, 측정 도구 (개발용)
   m2_search_probe.py    탐색과 평가 점검: 메이트, 대칭, 종반, 맞대결 (개발용)
@@ -113,13 +116,16 @@ league/
   tests/                실행기 테스트 (unittest)
 config/league.toml      설정 파일 (B, 환율, 판정·이벤트 기준, 경로)
 profiles/test/          시험 선수 8명과 심판 프로필 (JSON)
+profiles/m3/            새 가문(human, knowledge, mcts, planner)의 시험 선수 8명씩과 시험 리그 명단 (tools/m3_profiles.py 가 만듦)
 data/
   openings-provisional.json  임시 오프닝 모음
   m2/                   측정 도구의 SQLite 파일 (git 에 올리지 않음)
+  m3/                   마일스톤 3 측정 도구의 SQLite 파일과 가문 구별 포지션·답 (git 에 올리지 않음)
 docs/
   spec-v2.md            명세서 사본
   engine-interface.md   엔진 인터페이스 (프로필, 옵션, info string, 예산 규칙, 심판, 가문 팩). 실행기의 기준 문서
   db-schema.md          경기 기록 데이터베이스 구조
+  m3-families.md        마일스톤 3 가문 설계 (공통 부품, 인간형, 지식형, MCTS, 계획형)
 reports/
   m1-perft.md           마일스톤 1 perft 보고서
   m1-verification.md    마일스톤 1 검증 보고서 (검증 도구별 결과와 고친 문제)
@@ -127,6 +133,10 @@ reports/
   m2-alphabeta.md       마일스톤 2 알파베타 가문 보고서 (성향 선택, 재능과 약점, 가문 팩, 강도 점검)
   m2-eval.md            마일스톤 2 평가 함수 보고서 (묶음, 포지션 감각 단계표, 엔드게임 규칙)
   m2-verification.md    마일스톤 2 검증 보고서 (검증자 넷의 지적, 고친 것, 남은 것)
+  m3-human.md           마일스톤 3 인간형 가문 보고서
+  m3-knowledge.md       마일스톤 3 지식형 가문 보고서
+  m3-mcts.md            마일스톤 3 MCTS 가문 보고서 (구현, 능력치·성향·팩 연결, 시험, 점검 대국, 약점)
+  m3-planner.md         마일스톤 3 계획형 가문 보고서 (구현, 능력치·성향·팩 연결, 시험, 점검 대국, 약점)
 .github/workflows/ci.yml  Ubuntu / Windows 빌드와 테스트
 ```
 
@@ -191,7 +201,8 @@ cd league
 - `--referee` 는 `every_move`(매 수 심판, 리그 방식), `on_demand`(선수 쪽 판정 조건이 맞은 수에서만), `off` 중 하나입니다.
 - `--opening N` 은 오프닝 모음의 N 번째 포지션, `--fen` 은 직접 준 포지션에서 시작합니다. 둘 다 없으면 체스 시작 배치입니다.
 - `--base-budget` 으로 B 를 바꾸고, `--db 파일 --run 이름` 을 주면 그 판을 SQLite 에 저장합니다.
-- 시험 프로필의 가문은 `alphabeta` 입니다. 그 가문이 없는 빌드에서는 `--family baseline` 을 붙이면 선수와 심판을 모두 `baseline` 으로 바꿔 둡니다.
+- 시험 프로필의 가문은 `alphabeta` 입니다. `--family X` 는 선수의 가문만 바꾸고, 심판은 언제나 알파베타 심판 프로필입니다.
+  심판의 가문까지 바꾸려면 `--referee-family X` 를 따로 줍니다(알파베타가 없는 빌드를 시험할 때 `--family baseline --referee-family baseline`).
 
 ### 여러 판 동시에 두기
 
@@ -282,6 +293,54 @@ cd league
 .venv/bin/python tools/m2_talent.py --calibrate 2 --games 200
 ```
 
+### 마일스톤 3 측정 도구
+
+나머지 네 가문(`human` 인간형, `knowledge` 지식형, `mcts` 직관파, `planner` 계획형)을 위한 도구입니다. 틀은 마일스톤 2 도구와 같습니다:
+이어서 돌리기, 설정 요약값이 붙은 실행 이름, 95% 구간, 기준선에 걸치면 판 수를 두 배씩 최대 1,600판, 한 대진에서 오프닝을 두 번 쓰지 않음,
+엔진 빌드 해시·B·환율·판 수가 적힌 한국어 리포트. 가문 목록은 `--families`(쉼표 목록, 또는 `league`)로 주고, 기본값은
+`config/league.toml` 의 `[families] league` 입니다. 기록은 `data/m3/`, 리포트는 `reports/m3-*.md` 에 남습니다. 심판은 모든 판에서 알파베타 심판입니다.
+설계와 판정 기준은 `docs/m3-families.md` 12절에 있습니다.
+
+| 도구 | 재는 것 | 리포트 |
+|---|---|---|
+| `tools/m3_rates.py` | 가문마다 표준 선수를 예산 0.25·0.5·1·2·4배로 두고 이웃끼리 400판, 알파베타 1배와 40판씩 시험 대국 뒤 50%에 가장 가까운 점에서 400판. 모든 판을 한 번에 맞춘 곡선에서 알파베타 1배와 같아지는 배율(제안 환율)과 부트스트랩 95% 구간, 제안 환율로 0.5배·2배에서 예상 차 150 이내인지. 설정에 붙일 `[budget.exchange_rate]` 블록을 출력(설정은 고치지 않음) | `reports/m3-rates.md` |
+| `tools/m3_balance.py` | 가문별 표준 선수가 쌍마다 400판, 가문별 Elo 의 최고와 최저 차 100 이내. 예산 0.5배·2배와 만점 선수는 150 이내 (`--mult 0.5`, `--mult 2`, `--level perfect` 로 하나만) | `reports/m3-balance.md` |
+| `tools/m3_league.py` | 시험 리그 15명(가문 5 × 능력치 5·10·15), 쌍마다 흑백 2판 × 오프닝을 바꿔 4라운드(840판), 리그 판정과 매 수 심판. 무승부율 15~40%, 판당 확정 이벤트 1~4건, 정규 리그 720판 예상 시간, 가문별·선수별 성적 | `reports/m3-league.md`, 기보 `data/m3/league.sqlite` |
+| `tools/m3_distinct.py` | `--build`: 시험 리그 기보에서 판마다 4개 이하, 기보 16수 이후 포지션 2,000개를 고정(합법수 하나와 심판 최선·차선 2폰 이상 차이는 뺌). `--run`: 잡음 없는 가문별 표준 선수의 0.5·1·2배 수를 모아 가문 쌍 10개의 일치율 70% 이하, 같은 가문 0.5배 대 2배 일치율보다 10%포인트 이상 낮은지. `--awakened`: 각성 선수가 자기 가문 만점 선수와 가장 많이 일치하는지. 계획형 통계 포함 | `reports/m3-distinct.md` |
+| `tools/m3_style.py` | 가문과 축마다 +2·−2 선수가 다섯 가문의 표준 선수와 80판씩, 명세 표의 통계가 기대한 방향으로 p < 0.01 인 조합이 30개 중 27개 이상인지. `--loss`: 성향 손실 선수(기본 8명, `--loss-set both` 면 14명)가 같은 가문 성향 0 선수에게 잃는 Elo 50 이내 | `reports/m3-style.md`, `reports/m3-style-loss.md` |
+| `tools/m3_plans.py` | 저장된 기보에서 계획형의 계획 유지 길이, 계획별 쓰임, 판당 계획 변경, 계획에 맞는 수의 비율 (판정 없음) | `reports/m3-plans.md` |
+| `tools/m3_profiles.py` | `profiles/m3/` 의 시험 선수와 시험 리그 명단을 만들거나(`--write`) 생성기와 같은지 확인(`--check`) | |
+
+```
+.venv/bin/python tools/m3_rates.py --jobs 3                       # 네 가문의 환율 곡선
+.venv/bin/python tools/m3_balance.py --jobs 3                     # 1배, 0.5배, 2배, 만점 선수
+.venv/bin/python tools/m3_league.py --jobs 3                      # 시험 리그 840판
+.venv/bin/python tools/m3_distinct.py --build --run --awakened --jobs 3
+.venv/bin/python tools/m3_style.py --jobs 3
+.venv/bin/python tools/m3_style.py --loss --jobs 3
+.venv/bin/python tools/m3_plans.py
+```
+
+마일스톤 2 도구는 `--family` 로 가문마다 돌립니다. 새 가문을 주면 기본 DB 는 `data/m3/<도구>.sqlite`, 리포트는 `reports/m3-<도구>-<가문>.md` 입니다.
+
+```
+.venv/bin/python tools/m2_sensitivity.py --family human --games 400      # 가문별 민감도 표
+.venv/bin/python tools/m2_talent.py --family mcts --games 400            # 가문별 재능 검증 (--calibrate 로 배율 맞추기)
+.venv/bin/python tools/m2_stability.py --family planner --jobs 3         # 가문당 5,000판
+.venv/bin/python tools/m2_stability.py --families league --games 500     # 판마다 양쪽 가문도 뽑음 (가문당 조건에는 세지 않음)
+.venv/bin/python tools/m2_repro.py --family knowledge --games 100
+.venv/bin/python tools/m2_stockfish_external.py --family human --jobs 2
+.venv/bin/python tools/m2_referee.py --family mcts --skip-flips          # 심판 대 그 가문의 만점 선수 200판
+```
+
+작게 시험할 때는 `--games 2 --max-games 2 --base-budget 300 --jobs 1 --allow-stale-openings` 처럼 판 수 상한도 함께 주고,
+`--db <스크래치>/x.sqlite --report <스크래치>/x.md` 로 정식 기록과 따로 둡니다. `m3_distinct.py --build` 와 `m3_plans.py` 는
+한 DB 에 이름이 맞는 실행이 둘 이상이면 섞지 않고 멈춥니다(실행 이름을 정확히 주거나, 시험에서만 `--pool-runs`).
+판정 대국(설계 13절)은 `tools/m3_gate.py`(예: `--families mcts --games 40`), 가문별 초당 노드·메모리·종반 마무리·알파베타 동일성은
+`tools/m3_engine_checks.py --only speed,memory,convert,identical --ref-engine <병합 기준점 빌드>` 입니다.
+`--max-games` 를 주지 않으면 2판짜리 대진도 구간을 모르므로 판 수 늘리기 규칙에 따라 오프닝이 허락하는 데까지 늘어납니다.
+`tools/m3_distinct.py` 의 차선 탐색은 엔진의 `go searchmoves` 가 필요합니다. 지원하지 않는 빌드로 시험할 때만 `--allow-no-searchmoves` 를 줍니다.
+
 ### 명세에서 실행기가 구체화한 부분
 
 명세서에 글로만 적힌 규칙 가운데 실행기가 정해서 구현한 세부입니다. 값은 모두 `config/league.toml` 에 있습니다.
@@ -311,6 +370,8 @@ cd league
 
 단위 테스트(예산, 시드, Elo 계산, 판정과 이벤트 규칙, 저장)와, `baseline` 가문으로 실제 대국을 두는 통합 테스트입니다.
 `tests/test_verification.py` 는 마일스톤 2 검증에서 나온 지적마다 하나씩 둔 재발 방지 테스트입니다.
+`tests/test_m3.py` 는 마일스톤 3 실행기와 도구의 테스트입니다(가문 목록, 계획 줄과 계획 통계, 성향 통계와 검정, 환율 계산과 부트스트랩,
+가문 구별 일치율, 시험 리그 대진표, 그리고 `alphabeta`·`baseline` 가문으로 아주 작게 돌리는 m3 도구 전부).
 엔진 실행 파일이 없으면 통합 테스트는 건너뜁니다. 다른 실행 파일로 시험하려면 환경 변수 `CEC_ENGINE` 에 경로를 넣습니다.
 
 ## UCI 옵션
@@ -483,8 +544,10 @@ cargo run --release --example abmatch -- \
 - `--nodes N` 대신 `--clock B` 를 주면 노드 예산 시계(기본분 30B, 추가분 B/2)로 둡니다.
 - `--nodes-a N`, `--nodes-b N` 은 한쪽의 수당 노드만 바꿉니다 (예산 4배, 16배 비교).
 - `--skip K` 는 K번째 오프닝부터 씁니다. 긴 맞대결을 여러 번에 나눠 돌릴 때 씁니다.
-- `cargo run --release --features tuning --example abmatch -- ...` 로 빌드하면 개발용 옵션 두 개가 더 생깁니다.
+- `--no-swap` 은 오프닝마다 한 판만, A가 먼저 두게 합니다(종반 마무리 확인용). `--print-games` 는 판마다 결과를 찍습니다.
+- `cargo run --release --features tuning --example abmatch -- ...` 로 빌드하면 개발용 옵션이 더 생깁니다.
   `--pack-mask L=MASK` 는 가문 팩 L단계의 기능 묶음을 비트 마스크로 바꾸고, `--no-style-choice` 는 성향 선택만 끕니다.
+  `--mcts KEY=VALUE` 는 MCTS 가문의 손잡이(`count=rewalk|leafonly`, `reuse=0|1`, `expand=0|1`, `mix=<천분율>`, `cpuct=<n>`, `fpu=<n>`)를 바꿉니다.
   `tuning` 기능은 리그용 빌드에는 넣지 않습니다.
 
 ### 전술 문제 모음
@@ -496,4 +559,104 @@ cargo run --release --example abmatch -- \
 ```
 .venv/bin/python tools/m2_tactics.py verify engine/tests/data/tactics.epd   # 다시 확인 (약 1분 30초)
 .venv/bin/python tools/m2_tactics.py build --out 새파일.epd                   # 새로 만들기
+```
+
+## 인간형 가문 (마일스톤 3 작업본)
+
+프로필의 `"family": "human"` 으로 고르는 선택 탐색(섀넌 B형) 가문입니다. 루트 아래 포지션마다 수를 두지 않고 매기는 싼 점수로
+조용한 수 몇 개만 골라 깊게 읽습니다. 잡는 수, 퀸 승급, 조용한 체크 앞 3개, 전치표 수는 항상 읽고, 고르지 않은 조용한 수는 보지 않습니다.
+그래서 같은 노드로 알파베타보다 깊이 읽고, 싼 점수가 낮게 본 조용한 수(조용한 방어, 조용한 결정타)를 놓칩니다.
+
+- 시야가 조용한 후보 수 K를 정합니다: 시야 1은 2개, 10은 5개, 20은 8개이고 루트는 K + 2개입니다.
+- 평가 함수, 정지 탐색, 루트의 후보 탐색과 성향 선택, 오프닝 지식 수, 심판, 재능 규칙은 알파베타 가문과 같은 부품을 씁니다.
+- 후보가 모두 메이트를 당하면 버린 수를 더 읽습니다(트리 안과 루트 모두). 보지 않은 수 때문에 없는 메이트를 보고하지 않기 위해서입니다.
+- 가문 팩: 1단계는 성향 선택 뒤에 고른 수를 상대의 모든 응수에 대해 검산하고(허용량의 12.5%), 2단계는 버린 후보를 얕게 다시 보고, 3단계는 둘을 강화합니다.
+- `info string hsel=<평균 후보 수 × 10> hroot=<루트 수>/<합법수>` 와 (팩 1단계 이상) `info string hcheck=ok|demoted ...` 줄이 붙습니다.
+- 계약은 `docs/engine-interface.md` 16절, 설계는 `docs/m3-families.md` 5절, 구현과 점검 결과는 `reports/m3-human.md` 에 있습니다.
+
+```
+cd engine
+cargo run --release --example abmatch -- \
+    --a '{"family":"human","abilities":{"opening":1}}' \
+    --b '{"family":"alphabeta","abilities":{"opening":1}}' \
+    --games 100 --nodes 20000
+```
+
+## 지식형 가문 (마일스톤 3 작업본)
+
+프로필의 `"family": "knowledge"` 로 고르는 가문입니다. 평가 항목이 많은 무거운 평가와, 자식 포지션에 들어가 평가한 값으로 수를
+정렬하는 얕은 알파베타를 씁니다. 정렬을 위해 들어간 포지션도 노드로 세므로 예산의 큰 몫이 평가에 들어가고, 깊이는 고정이 아니라
+반복 심화가 예산 안에서 닿는 곳까지입니다. 수를 고르는 판단은 평가가 하고, 깊은 전술은 놓칩니다.
+
+- 평가: 기존 12묶음을 지식 단계 `min(20, ladder_step(포지션 감각) + 4)`로 쓰고, 항목 12개(폰 섬, 킹 근접, 룩 연결, 지켜지지 않은 기물,
+  킹 수비 기물, 약한 칸, 중앙 장악, 비숍 대각선, 핀, 묶인 기물의 활동성, 교환 위협, 안전한 폰 전진)를 기존 묶음에 더합니다.
+  포지션 감각 1은 2개, 10은 7개, 20은 12개를 켭니다. 성향 배율과 `eval_weights` 는 더한 항목에도 묶음을 통해 작용합니다.
+- 탐색: 깊이 2 이상의 포지션은 전치표 수, 손해 없는 잡는 수를 먼저 읽고, 둘 다 베타를 넘지 못했을 때만 남은 수를 하나씩 두고
+  평가해 그 순서로 읽습니다. 시야의 조용한 수 한도는 이렇게 정렬한 목록에 겁니다. 루트 수는 첫 반복 전에 같은 방법으로 한 번 정렬합니다.
+- 평가 캐시(`Hash` 로 크기가 정해지고 최대 1MiB)는 시간만 아끼고 결과는 바꾸지 않습니다. `ucinewgame` 이 지웁니다.
+- 가문 팩: 1단계는 정지 탐색에서 처음 2수 동안 손해 없는 조용한 체크를 읽고, 2단계는 평가 정렬을 깊이 3 이상으로 줄여 깊이를 더하고
+  역 퓨틸리티와 합법수 하나인 응수 연장을 더하며, 3단계는 되잡기 연장, 정지 탐색 조용한 체크 3수, 더 가파른 늦은 수 줄이기를 더합니다.
+- `info string evalnodes=<정렬을 위해 평가한 노드>` 줄이 붙습니다. `eval` 은 무거운 평가이고, `eval trace` 는 항목마다
+  `trace heavy <이름> white <mg/eg> black <mg/eg>` 줄을 더합니다.
+- 계약은 `docs/engine-interface.md` 17절, 설계는 `docs/m3-families.md` 6절, 구현과 점검 결과는 `reports/m3-knowledge.md` 에 있습니다.
+
+```
+cd engine
+cargo run --release --example abmatch -- \
+    --a '{"family":"knowledge","abilities":{"opening":1}}' \
+    --b '{"family":"alphabeta","abilities":{"opening":1}}' \
+    --games 100 --nodes 20000
+```
+
+## MCTS 가문 (마일스톤 3 작업본)
+
+프로필의 `"family": "mcts"` 로 고르는 몬테카를로 트리 탐색(직관파) 가문입니다. 정수만 씁니다. 루트부터 트리 통계(PUCT)로
+내려가 처음 보는 포지션에 들어가면, 그 포지션을 알파베타의 정지 탐색과 평가로 값을 매기고 펼칩니다. 값은 승률 꼴 정수 Q
+(±1,000,000)로 바꿔 올려 보내고, 올려 보낼 때 평균과 최선값을 반씩 섞습니다(평균 몫은 30% 아래로 내리지 않습니다).
+메이트에 닿으면 수가 증명되고, 루트가 증명되면 탐색이 끝납니다.
+
+- 시야가 넓이를 정합니다: 연 자식 수가 시야 1에서 대략 2 + 0.5√방문, 10에서 3 + √방문, 20에서 6 + 2.5√방문입니다.
+- 기억력은 트리의 Node 수 한도(`8 × table_entries`)와 잎 캐시 크기를 정합니다. 트리는 회계 크기로 `Hash` 의 4배 안에 둡니다.
+- 평가 함수, 오프닝 지식 수, 심판, 재능 규칙은 알파베타 가문과 같습니다. 성향 선택은 방문 수가 많은 루트 수 가운데서 합니다.
+- 가문 팩: 새 자식을 얕은 알파베타로 검증해 전술 실수를 거르고(1단계 깊이 1, 2단계 2, 3단계 3), 첫 플레이아웃 전에 루트 수를
+  모두 얕게 읽어 둡니다(허용량의 1/4 안).
+- `info string playouts=<n> treenodes=<n> walknodes=<n> treebytes=<n> treefull=<0|1>` 와 (팩 1단계 이상)
+  `info string verifynodes=<n> rootverify=<깊이>` 줄이 붙습니다. `go depth d` 는 플레이아웃 2^(d+3)개입니다.
+- 같은 노드의 알파베타보다 크게 약합니다(수당 20,000노드에서 수백 Elo). 룩 대 킹 종반을 자주 50수 무승부로 놓칩니다.
+  자세한 것은 `reports/m3-mcts.md` 에 있습니다.
+- 계약은 `docs/engine-interface.md` 18절, 설계는 `docs/m3-families.md` 7절, 구현과 점검 결과는 `reports/m3-mcts.md` 에 있습니다.
+
+```
+cd engine
+cargo run --release --example abmatch -- \
+    --a '{"family":"mcts","abilities":{"opening":1}}' \
+    --b '{"family":"alphabeta","abilities":{"opening":1}}' \
+    --games 100 --nodes 20000
+```
+
+## 계획형 가문 (마일스톤 3 작업본)
+
+프로필의 `"family": "planner"` 로 고르는 가문입니다. 자기 수마다 포지션을 보고 계획 여덟 가지(킹사이드 공격, 퀸사이드 폰 전진,
+중앙 돌파, 약한 폰 공략, 열린 파일 장악, 교환 후 엔드게임, 전초기지 확보, 수비 정비) 가운데 하나를 고르거나 계획 없음으로 두고,
+4수마다(계획이 성립하지 않으면 바로) 다시 고릅니다. 탐색은 알파베타이고 계획을 세 가지로 우대합니다.
+
+- 계획의 진척(최대 ±120센티폰)을 평가 항목으로 더합니다. 계획형 쪽 색으로 고정되고, 이미 결정된 포지션(±1,000센티폰 이상)에는 더하지 않습니다.
+- 계획에 맞는 조용한 수를 수 정렬에서 킬러 바로 뒤에 둡니다. 그래서 시야의 조용한 수 한도 안에 계획 수가 남습니다.
+- 계획에 맞는 루트 수에 20센티폰을 더합니다. 보고하는 점수, 성향 선택, 멘탈이 보는 점수에 이 가산점이 들어 있습니다(계획형의 주관).
+- 계획이 바뀌면 탐색 전에 전치표를 비웁니다. 계획 상태는 색마다 따로 두고, 판이 이어지지 않으면(되무르기, 다른 포지션) 지웁니다.
+- 가문 팩: 1단계는 성향 선택 뒤 남은 노드(허용량의 1/4)로 계획 없는 탐색을 해서, 고른 수가 그 탐색의 최선보다 60센티폰 넘게
+  나쁘면 그 최선을 두고 계획을 4수 동안 금지합니다. 2단계는 상대의 계획도 같은 규칙으로 골라 상대 진척의 절반을 평가에서 빼고,
+  3단계는 검사 몫 1/3, 기준 40센티폰, 상대 진척 전부, 다시 고르는 주기 2수입니다.
+- 오프닝 지식 수와 심판 탐색은 다른 가문과 같습니다. `eval` 은 계획 항목이 없는 알파베타 평가입니다.
+- 모든 수에 `info string plan=<이름> plantarget=<목표> planage=<n> planchange=<0|1> planfit=<0|1>` 줄이 붙고(관전 화면의 현재
+  계획), 팩 1단계 이상의 보통 수에는 `info string plancheck=kept|overruled oppplan=<상대 계획>` 줄이 붙습니다. 계획 유지 길이와
+  계획에 맞는 수의 비율은 `tools/m3_plans.py` 가 저장된 기보에서 계산합니다.
+- 계약은 `docs/engine-interface.md` 19절, 설계는 `docs/m3-families.md` 8절, 구현과 점검 결과는 `reports/m3-planner.md` 에 있습니다.
+
+```
+cd engine
+cargo run --release --example abmatch -- \
+    --a '{"family":"planner","abilities":{"opening":1}}' \
+    --b '{"family":"alphabeta","abilities":{"opening":1}}' \
+    --games 100 --nodes 20000
 ```

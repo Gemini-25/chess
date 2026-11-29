@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Milestone 2 stability, second half: games against Stockfish driven by an
-external UCI tool.
+"""Stability, second half: games against Stockfish driven by an external UCI
+tool (every family, --family).
 
 The spec's stability condition has two halves per family: 5,000 self-play
 games with the project's own runner (tools/m2_stability.py) and 1,000 games
@@ -35,8 +35,11 @@ error.
     .venv/bin/python tools/m2_stockfish_external.py --jobs 2            (1,000 games)
     .venv/bin/python tools/m2_stockfish_external.py --games 40 --jobs 2  (a partial run)
 
-Resumable: finished games are kept in data/m2/stockfish-external-<digest>.jsonl
-and skipped. Writes reports/m2-stockfish-external.md.
+    .venv/bin/python tools/m2_stockfish_external.py --family mcts --jobs 2   (reports/m3-stockfish-external-mcts.md)
+
+Resumable: finished games are kept in data/<milestone>/stockfish-external-<digest>.jsonl
+and skipped. Writes reports/m2-stockfish-external.md (alpha-beta) or
+reports/m3-stockfish-external-<family>.md.
 """
 
 import argparse
@@ -52,7 +55,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "league"))
 
-from cec import measure, profiles  # noqa: E402
+from cec import families, measure, profiles  # noqa: E402
 from cec.build import engine_build_info  # noqa: E402
 from cec.config import Config, ConfigError  # noqa: E402
 from cec.openings import STARTPOS_OPENING, load_set  # noqa: E402
@@ -293,6 +296,7 @@ def main(argv=None):
         raise ConfigError(f"python-chess is needed for this tool (a development aid): {exc}") from exc
 
     config = Config.load(args.config)
+    args.family = families.parse_family(args.family, config)
     base_budget = int(args.base_budget or config.base_budget)
     stockfish_path = config.stockfish_path
     if not os.path.exists(stockfish_path):
@@ -323,8 +327,10 @@ def main(argv=None):
         "ladder": ladder,
     }
     digest = profiles.profile_hash(header)[:10]
-    data_path = os.path.join(config.root, "data", "m2", f"stockfish-external-{digest}.jsonl")
-    report_path = args.report or os.path.join(config.root, "reports", "m2-stockfish-external.md")
+    milestone = measure.milestone_of(args.family)
+    data_path = os.path.join(config.root, "data", milestone, f"stockfish-external-{digest}.jsonl")
+    report_name = "m2-stockfish-external" if milestone == "m2" else f"m3-stockfish-external-{args.family}"
+    report_path = args.report or os.path.join(config.root, "reports", f"{report_name}.md")
     os.makedirs(os.path.dirname(data_path), exist_ok=True)
 
     done = load_done(data_path, header)
@@ -384,10 +390,11 @@ def main(argv=None):
     except Exception:  # noqa: BLE001
         sf_name = "?"
 
-    lines = [
-        "# 마일스톤 2 안정성 리포트: 외부 UCI 도구로 스톡피시와 둔 대국",
-        "",
-    ]
+    if milestone == "m2":
+        title = "마일스톤 2 안정성 리포트: 외부 UCI 도구로 스톡피시와 둔 대국"
+    else:
+        title = f"마일스톤 3 {families.family_ko(args.family)} 안정성 리포트: 외부 UCI 도구로 스톡피시와 둔 대국"
+    lines = [f"# {title}", ""]
     lines += measure.markdown_table(
         ["항목", "값"],
         [

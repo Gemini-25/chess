@@ -1,4 +1,6 @@
 //! The deterministic "noise" of a player (lack of focus, loss of composure).
+//! Shared by every family (moved here from `alphabeta::noise`, which
+//! re-exports it).
 //!
 //! Noise is not random at run time: it is a pure function of the game seed
 //! (UCI option `Seed`), the player's colour and the Zobrist key of the

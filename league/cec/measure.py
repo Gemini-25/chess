@@ -12,7 +12,7 @@ import sys
 import time
 
 from . import budget as budget_mod
-from . import elo, profiles
+from . import elo, families, profiles
 from .batch import run_batch
 from .build import engine_build_info
 from .config import Config, ConfigError
@@ -38,10 +38,14 @@ def add_common_arguments(parser, default_games):
     parser.add_argument("--seed", type=int, default=2026, help="run seed")
     parser.add_argument("--base-budget", type=int, default=None, help="B (default: configuration)")
     parser.add_argument("--config", default=None, help="path to league.toml")
-    parser.add_argument("--db", default=None, help="SQLite file (default: data/m2/<tool>.sqlite)")
-    parser.add_argument("--report", default=None, help="report path (default: reports/m2-<tool>.md)")
+    parser.add_argument("--db", default=None, help="SQLite file (default: data/<milestone>/<tool>.sqlite)")
+    parser.add_argument("--report", default=None, help="report path (default: reports/<milestone>-<tool>[-<family>].md)")
     parser.add_argument("--family", default=None, help="family of the test players (default: as in the profiles)")
-    parser.add_argument("--referee-family", default=None, help="family of the referee (default: --family)")
+    parser.add_argument(
+        "--referee-family",
+        default=None,
+        help="family of the referee (default: the referee profile's, alphabeta). --family never changes the referee",
+    )
     parser.add_argument("--openings", default=None, help="opening set JSON (default: configuration)")
     parser.add_argument("--date", default=None, help="date printed in the report (default: today)")
     parser.add_argument("--allow-build-change", action="store_true", help="continue a run with another engine binary")
@@ -54,10 +58,42 @@ def add_common_arguments(parser, default_games):
     return parser
 
 
-class Context:
-    """Everything a tool needs: configuration, openings, paths, build."""
+def add_families_argument(parser, default="league", help_text=None):
+    """--families: a comma-separated list of families, or "league"/"all"
+    for the league list of the configuration ([families] league)."""
+    parser.add_argument(
+        "--families",
+        default=default,
+        help=help_text or 'families to measure: comma-separated names, or "league" (default) / "all"',
+    )
+    return parser
 
-    def __init__(self, args, tool):
+
+# Families whose measurements belong to milestone 2 (reports/m2-*.md).
+MILESTONE2_FAMILIES = (None, "alphabeta", "baseline")
+
+
+def milestone_of(family):
+    """The milestone a tool run belongs to: "m2" for the alpha-beta family
+    (and the test family baseline), "m3" for the families of milestone 3."""
+    return "m2" if family in MILESTONE2_FAMILIES else "m3"
+
+
+class Context:
+    """Everything a tool needs: configuration, openings, paths, build.
+
+    `milestone` picks the default places of the database and the report
+    (data/<milestone>/<tool>.sqlite, reports/<milestone>-<tool>.md); by
+    default it follows --family (see `milestone_of`). A milestone 2 tool run
+    with --family of a new family writes reports/m3-<tool>-<family>.md.
+
+    --family changes the family of the measured players only. The referee
+    stays the configured referee (the alpha-beta referee profile) unless
+    --referee-family names another family (milestone 2 tests use it for
+    the baseline family).
+    """
+
+    def __init__(self, args, tool, milestone=None, uses_openings=True):
         self.args = args
         self.tool = tool
         config = Config.load(args.config)
@@ -66,18 +102,24 @@ class Context:
         overrides = {}
         if args.base_budget:
             overrides.setdefault("budget", {})["base_budget"] = int(args.base_budget)
-        referee_family = args.referee_family or args.family
+        referee_family = getattr(args, "referee_family", None)
         if referee_family:
             overrides.setdefault("referee", {})["family"] = referee_family
         if overrides:
             config = config.with_overrides(overrides)
         self.config = config
-        self.family = args.family
+        # One known family name (a typo, "league" or a comma list would
+        # otherwise reach the profiles and the engine).
+        self.family = families.parse_family(args.family, config) if args.family else None
+        self.milestone = milestone or milestone_of(self.family)
         self.run_seed = int(args.seed)
         self.jobs = max(1, int(args.jobs))
         self.quiet = bool(args.quiet)
-        self.db_path = args.db or os.path.join(config.root, "data", "m2", f"{tool}.sqlite")
-        self.report_path = args.report or os.path.join(config.root, "reports", f"m2-{tool}.md")
+        self.db_path = args.db or os.path.join(config.root, "data", self.milestone, f"{tool}.sqlite")
+        report_name = f"{self.milestone}-{tool}"
+        if self.milestone == "m3" and self.family and self.family not in MILESTONE2_FAMILIES:
+            report_name += f"-{self.family}"
+        self.report_path = args.report or os.path.join(config.root, "reports", f"{report_name}.md")
         self.date = args.date or time.strftime("%Y-%m-%d")
         self.openings_path = args.openings or config.openings_path
         if os.path.exists(self.openings_path):
@@ -93,7 +135,10 @@ class Context:
         self.build = engine_build_info(config.engine_path, config.root)
         self.started = time.monotonic()
         self._profiles = {}
-        self.opening_problems = opening_set_problems(self.opening_set, config, self.build)
+        # A tool that plays no games from the opening set (it asks single
+        # positions) does not depend on it.
+        self.uses_openings = uses_openings
+        self.opening_problems = opening_set_problems(self.opening_set, config, self.build) if uses_openings else []
         if self.opening_problems and not getattr(args, "allow_stale_openings", False):
             raise ConfigError(
                 f"opening set {self.openings_path} cannot be used for a measurement: "
@@ -144,8 +189,41 @@ class Context:
     def family_name(self, default="alphabeta"):
         return self.family or default
 
+    def family_profile(self, family, name, label=None):
+        """Test profile `name` (profiles/test) played as `family`, named
+        "<family>-<name>" (or "<family>-<label>") so that the players of
+        several families can be told apart in one run."""
+        profile = profiles.with_family(self.profile_plain(name), family)
+        return profiles.with_name(profile, f"{family}-{label or name}")
+
+    def profile_plain(self, name):
+        """A test profile from profiles/test as it is (no --family)."""
+        path = os.path.join(self.config.root, "profiles", "test", f"{name}.json")
+        return profiles.load_profile(path)
+
+    def referee_family(self):
+        """Family of the referee of this tool's games."""
+        try:
+            with open(self.config.referee_profile_path, "r", encoding="utf-8-sig") as handle:
+                family = json.load(handle).get("family")
+        except (OSError, ValueError):
+            family = None
+        return self.config.referee.get("family") or family or "alphabeta"
+
     def run(self, jobs, run_name, purpose=None, config=None):
-        """Runs a batch into this tool's database with progress output."""
+        """Runs a batch into this tool's database with progress output.
+        Before the games, notes the expected CPU time of the job list
+        (`expected_cpu`, shown at the front of the report): the first list
+        of the run and the latest one (a tool that doubles matches calls
+        this again with the longer list)."""
+        jobs = list(jobs)
+        estimate = expected_cpu_seconds(jobs, config or self.config)
+        runs = self.__dict__.setdefault("expected_cpu_runs", {})
+        entry = runs.setdefault(run_name, {"first": (len(jobs), estimate)})
+        entry["last"] = (len(jobs), estimate)
+        # Totals over the runs of the tool (some tools play several runs).
+        self.expected_cpu_first = _sum_estimates(e["first"] for e in runs.values())
+        self.expected_cpu_last = _sum_estimates(e["last"] for e in runs.values())
         progress = None if self.quiet else Progress(run_name)
         summary = run_batch(
             jobs,
@@ -386,6 +464,31 @@ def match_stats(store, run_id, match):
     return elo.match_stats(match_clusters(match_games(store, run_id, match)))
 
 
+def planned_stats(store, run_id, match, games):
+    """(`elo.match_stats` of player A, game rows) over the first `games`
+    games of a stored match only (a database may hold more games of the
+    match from an earlier, longer run)."""
+    rows = [g for g in match_games(store, run_id, match) if g["meta"].get("pair", 0) < games // 2]
+    return elo.match_stats(match_clusters(rows)), rows
+
+
+def fit_matches(matches, anchor=None, prior_games=0.5):
+    """One maximum-likelihood rating fit over matches given as
+    (player a, player b, match stats); see `elo.fit_ratings`."""
+    results = [(a, b, s["wins"], s["draws"], s["losses"]) for a, b, s in matches if s["games"]]
+    return elo.fit_ratings(results, anchor=anchor, prior_games=prior_games), results
+
+
+def rating_text(fit, player, reference):
+    """'+35 [+5, +66]' of player minus reference in a rating fit."""
+    if player not in fit["ratings"] or reference not in fit["ratings"]:
+        return "-"
+    diff, se = elo.rating_difference(fit, player, reference)
+    if se is None:
+        return f"{diff:+.0f}"
+    return f"{diff:+.0f} [{diff - elo.Z95 * se:+.0f}, {diff + elo.Z95 * se:+.0f}]"
+
+
 def error_summary(store, run_id):
     """Engine-error counts of a run: {kind: count} plus failed jobs."""
     counts = {kind: 0 for kind in ERROR_KINDS}
@@ -476,6 +579,15 @@ def timing_summary(games):
 # -- reports ------------------------------------------------------------------------
 
 
+def tool_title(ctx, m2_title, subject):
+    """Report title of a tool that serves both milestones: the milestone 2
+    title for the alpha-beta family, "마일스톤 3 <family> <subject>" for a
+    family of milestone 3."""
+    if ctx.milestone == "m2":
+        return m2_title
+    return f"마일스톤 3 {families.family_ko(ctx.family_name())} {subject}"
+
+
 def markdown_table(headers, rows):
     lines = ["| " + " | ".join(str(h) for h in headers) + " |"]
     lines.append("|" + "|".join(["---"] * len(headers)) + "|")
@@ -498,8 +610,83 @@ def display_path(path, root):
     return absolute
 
 
+# Nodes per second assumed by the CPU estimate (one engine process; the
+# families measure about 1.1 to 1.7 million).
+ESTIMATE_NPS = 1_200_000
+# Share of the positions the on-demand referee evaluates (estimate).
+ESTIMATE_ON_DEMAND_SHARE = 0.15
+
+
+def expected_game_nodes(job, config):
+    """Rough node count of one game: each node-clock player spends its
+    increments and the share of its base that the allowance rule
+    (remaining / 30 + increment per move) uses up in `average_moves` own
+    moves, and the referee evaluates every position (every-move mode) or
+    about `ESTIMATE_ON_DEMAND_SHARE` of them."""
+    moves = config.average_moves
+    base_b = job.get("base_budget")
+    total = 0
+    averages = []
+    for side in ("white", "black"):
+        spec = job.get(side) or {}
+        if "profile" not in spec:
+            total += int(spec.get("nodes_per_move", 0)) * moves
+            continue
+        b = budget_mod.player_budget(
+            spec["profile"],
+            config,
+            base_budget=base_b,
+            extra_permille=spec.get("budget_mult_permille", 1000),
+            talent_permille=spec.get("talent_mult_permille"),
+        )
+        averages.append(b["average"])
+        used_base = b["base"] * (1.0 - (29.0 / 30.0) ** moves)
+        total += int(used_base + b["inc"] * moves)
+    referee = int(job.get("referee_nodes") or budget_mod.referee_budget(config, base_b, averages))
+    share = 1.0 if job.get("referee_mode", "on_demand") == "every_move" else ESTIMATE_ON_DEMAND_SHARE
+    return total + int(2 * moves * referee * share)
+
+
+def expected_cpu_seconds(jobs, config):
+    """Expected CPU seconds of a job list (see `expected_game_nodes`)."""
+    try:
+        nodes = sum(expected_game_nodes(job, config) for job in jobs)
+    except (KeyError, TypeError, ValueError, ConfigError):
+        return None
+    return nodes / ESTIMATE_NPS
+
+
+def _sum_estimates(items):
+    items = list(items)
+    if any(seconds is None for _, seconds in items):
+        return (sum(n for n, _ in items), None)
+    return (sum(n for n, _ in items), sum(seconds for _, seconds in items))
+
+
+def _hours_text(seconds):
+    hours = seconds / 3600
+    return f"{hours:,.2f} CPU-시간" if hours >= 0.1 else f"{seconds / 60:,.1f} CPU-분"
+
+
+def expected_cpu_text(ctx):
+    """The "expected CPU time" row of a report (None before any run)."""
+    first = getattr(ctx, "expected_cpu_first", None)
+    last = getattr(ctx, "expected_cpu_last", None)
+    if first is None or first[1] is None:
+        return None
+    unit = getattr(ctx, "expected_cpu_unit", "판")
+    text = f"{_hours_text(first[1])} ({first[0]:,}{unit})"
+    if last is not None and last[1] is not None and last[0] != first[0]:
+        text += f", 판을 늘린 뒤 {_hours_text(last[1])} ({last[0]:,}{unit})"
+    return text + (
+        f". 대국 전 어림: 선수 예산과 심판 노드의 합 ÷ 초당 {ESTIMATE_NPS:,} 노드"
+        f"(필요할 때만 부르는 심판은 포지션의 {ESTIMATE_ON_DEMAND_SHARE * 100:.0f}%로 셈). 실제 값은 끝의 계산량 절"
+    )
+
+
 def header_lines(title, ctx, games, extra=None, base_budget=None):
-    """The common head of a report: build hash, B, exchange rates, games."""
+    """The common head of a report: build hash, B, exchange rates, games,
+    the expected CPU time (spec "계산량": at the front of the report)."""
     opening_meta = ctx.opening_set.get("meta", {})
     if isinstance(base_budget, str):
         budget_text = base_budget
@@ -511,10 +698,13 @@ def header_lines(title, ctx, games, extra=None, base_budget=None):
         ("기준 예산 B", budget_text),
         ("가문 환율", format_rates(ctx.config)),
         ("판 수", f"{games:,}"),
+        ("예상 CPU 시간", expected_cpu_text(ctx) or "-"),
         ("실행 시드", str(ctx.run_seed)),
         (
             "오프닝 모음",
-            f"`{display_path(ctx.openings_path, ctx.config.root)}` ({len(ctx.openings)}개, "
+            "쓰지 않음 (대국 없이 포지션만 물음)"
+            if not getattr(ctx, "uses_openings", True)
+            else f"`{display_path(ctx.openings_path, ctx.config.root)}` ({len(ctx.openings)}개, "
             f"심판 가문 {opening_meta.get('referee_family', '?')})"
             + (
                 " **주의: 지금 심판으로 확인하지 않은 모음입니다 (" + "; ".join(ctx.opening_problems) + ")**"
@@ -526,6 +716,7 @@ def header_lines(title, ctx, games, extra=None, base_budget=None):
     ]
     if ctx.family:
         rows.append(("가문 지정", f"시험 선수의 가문을 `{ctx.family}`(으)로 바꿔서 측정"))
+    rows.append(("심판 가문", f"`{ctx.referee_family()}`"))
     for item in extra or []:
         rows.append(item)
     lines = [f"# {title}", ""]

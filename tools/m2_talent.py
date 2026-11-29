@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Milestone 2 talent verification (alpha-beta family).
+"""Talent verification of one family (milestone 2: alpha-beta; milestone 3: --family X).
 
 Ladder mode (default) measures how far each awakened profile stands above
 the perfect player (all abilities 20). The rungs of the ladder are the
@@ -32,8 +32,13 @@ gives the target gap (secant steps on log2 of the multiplier):
 
     .venv/bin/python tools/m2_talent.py --calibrate 2 --games 200 --jobs 3
 
+    .venv/bin/python tools/m2_talent.py --family mcts --games 400        (reports/m3-talent-mcts.md)
+    .venv/bin/python tools/m2_talent.py --family mcts --calibrate 3 --rung-max 32
+
 Resumable. Writes reports/m2-talent.md (reports/m2-talent-calibration.md in
-calibration mode).
+calibration mode) for alpha-beta, reports/m3-talent[-calibration]-<family>.md
+for the families of milestone 3. The talent multipliers are read from
+[talent.budget_mult.<family>] of the configuration.
 """
 
 import math
@@ -81,10 +86,17 @@ class Target:
         self.effective_permille = (
             mult_permille if mult_permille is not None else ctx.config.talent_permille(ctx.family_name(), stage)
         )
-        # The multiplier is part of the label (and so of every job id): a
-        # match played with another multiplier is another match.
-        self.label = f"s{stage}-{flaw}-m{self.effective_permille}"
-        talent = profiles.talent_block(stage, pack, flaw, ctx.config.style_window_cp(stage))
+        # The pack strength comes from the configuration unless given
+        # ([talent.pack_level], spec "배율 맞추기").
+        configured = ctx.config.pack_level(ctx.family_name(), stage)
+        self.pack = configured if pack is None else int(pack)
+        # The multiplier (and a pack strength other than the stage's own) is
+        # part of the label (and so of every job id): a match played with
+        # another multiplier or pack is another match.
+        self.label = f"s{stage}-{flaw}-m{self.effective_permille}" + (
+            "" if self.pack == profiles.default_pack_level(stage) else f"-p{self.pack}"
+        )
+        talent = profiles.talent_block(stage, self.pack, flaw, ctx.config.style_window_cp(stage))
         axis, sign = signature
         personality = {axis: 100 * sign} if axis else None
         born = profiles.make_profile(
@@ -300,6 +312,7 @@ def run_ladder(ctx, args, rungs):
     stages = [int(s) for s in args.stages.split(",") if s.strip()]
     flaws = [f.strip() for f in args.flaws.split(",") if f.strip()]
     overrides = {2: args.mult2, 3: args.mult3}
+    packs = {2: args.pack2, 3: args.pack3}
     targets = []
     for stage in stages:
         if stage not in TARGET_GAP:
@@ -313,6 +326,7 @@ def run_ladder(ctx, args, rungs):
                     ctx,
                     stage,
                     flaw,
+                    pack=packs.get(stage),
                     mult_permille=None if mult is None else int(round(mult * 1000)),
                     signature=signature_of(args),
                 )
@@ -335,7 +349,7 @@ def run_ladder(ctx, args, rungs):
         games = more
 
     lines = measure.header_lines(
-        "마일스톤 2 알파베타 재능 검증 리포트",
+        measure.tool_title(ctx, "마일스톤 2 알파베타 재능 검증 리포트", "재능 검증 리포트"),
         ctx,
         len(outcome["games"]),
         extra=[
@@ -439,7 +453,8 @@ def run_calibration(ctx, args, rungs):
     tried = set()
     for _ in range(args.max_iter):
         tried.add(current)
-        targets = [Target(ctx, stage, flaw, mult_permille=current, signature=signature_of(args)) for flaw in flaws]
+        pack = {2: args.pack2, 3: args.pack3}.get(stage)
+        targets = [Target(ctx, stage, flaw, pack=pack, mult_permille=current, signature=signature_of(args)) for flaw in flaws]
         outcome = measure_targets(ctx, targets, rungs, args.games, args.probe)
         for game in outcome["games"]:
             all_games[game["id"]] = game
@@ -479,7 +494,11 @@ def run_calibration(ctx, args, rungs):
 
     games = list(all_games.values())
     lines = measure.header_lines(
-        f"마일스톤 2 알파베타 재능 예산 배율 맞추기 ({STAGE_KO[stage]} 각성)",
+        measure.tool_title(
+            ctx,
+            f"마일스톤 2 알파베타 재능 예산 배율 맞추기 ({STAGE_KO[stage]} 각성)",
+            f"재능 예산 배율 맞추기 ({STAGE_KO[stage]} 각성)",
+        ),
         ctx,
         len(games),
         extra=[
@@ -546,6 +565,10 @@ def main(argv=None):
     parser.add_argument("--signature-sign", type=int, default=1, help="+1 or -1")
     parser.add_argument("--rung-step", type=float, default=2.0, help="budget factor between ladder rungs")
     parser.add_argument("--rung-max", type=float, default=None, help="largest budget multiplier of the ladder")
+    parser.add_argument("--pack2", type=int, default=None, choices=(0, 1, 2, 3),
+                        help="family pack strength of stage 2 (default: configuration [talent.pack_level])")
+    parser.add_argument("--pack3", type=int, default=None, choices=(0, 1, 2, 3),
+                        help="family pack strength of stage 3 (default: configuration [talent.pack_level])")
     parser.add_argument("--mult2", type=float, default=None, help="talent budget multiplier of stage 2 (default: configuration)")
     parser.add_argument("--mult3", type=float, default=None, help="talent budget multiplier of stage 3 (default: configuration)")
     parser.add_argument("--calibrate", type=int, default=None, metavar="STAGE", help="search the multiplier of this stage")
@@ -559,8 +582,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     tool = "talent-calibration" if args.calibrate else "talent"
     if args.db is None:
-        # Both modes share one database, so calibration reuses ladder games.
-        args.db = os.path.join(ROOT, "data", "m2", "talent.sqlite")
+        # Both modes share one database, so calibration reuses ladder games
+        # (runs carry the family in their name, so families do not mix).
+        args.db = os.path.join(ROOT, "data", measure.milestone_of(args.family), "talent.sqlite")
     ctx = measure.Context(args, tool)
     if args.games % 2 or args.probe % 2 or args.probe > args.games:
         raise ConfigError("--games and --probe must be even, and --probe must not exceed --games")
