@@ -7,8 +7,10 @@
 # when loaded, so that every budget is computed with integer arithmetic only.
 
 [budget]
-# B: nodes per move of the standard alpha-beta player (provisional).
-base_budget = 20000
+# B: nodes per move of the standard alpha-beta player. First value from the
+# milestone 2 Stockfish ladder (reports/m2-bcal.md): about 29,000 gives the
+# Stockfish equivalent of 1900. Confirmed by the trial league of milestone 3.
+base_budget = 30000
 # Game budget = base_moves x B, plus increment x B after every own move.
 base_moves = 30
 increment = 0.5
