@@ -59,6 +59,12 @@ def main(argv=None):
     parser.add_argument("--abilities", default=",".join(profiles.MEASURED_ABILITIES))
     parser.add_argument("--max-games", type=int, default=measure.MAX_MATCH_GAMES, help="upper limit when a match is extended")
     parser.add_argument("--extend-all", action="store_true", help="apply the extension rule to all three matches")
+    parser.add_argument(
+        "--side-games",
+        type=int,
+        default=None,
+        help="games of the 1-v-10 and 10-v-20 matches, which are reported but not judged (default: --games)",
+    )
     parser.add_argument("--referee", default="on_demand", choices=("on_demand", "every_move"))
     args = parser.parse_args(argv)
     ctx = measure.Context(args, "sensitivity")
@@ -66,8 +72,9 @@ def main(argv=None):
     for ability in abilities:
         if ability not in profiles.MEASURED_ABILITIES:
             raise ConfigError(f"unknown ability {ability!r}")
-    if args.games % 2:
-        raise ConfigError("--games must be even (colour-swapped pairs)")
+    side_games = args.side_games if args.side_games is not None else args.games
+    if args.games % 2 or side_games % 2:
+        raise ConfigError("--games and --side-games must be even (colour-swapped pairs)")
     lines_judged = (PASS_MIN, PASS_MAX)
     # One run per set of settings (see measure.Context.run_name).
     run = ctx.run_name(RUN, args.referee)
@@ -75,7 +82,7 @@ def main(argv=None):
     planned = {}
     for ability in abilities:
         for pairing, _, _ in PAIRINGS:
-            planned[(ability, pairing)] = args.games
+            planned[(ability, pairing)] = args.games if pairing == "1v20" or args.extend_all else side_games
 
     def jobs_for(targets):
         jobs = []
@@ -135,7 +142,7 @@ def main(argv=None):
             ("심판 방식", args.referee),
             (
                 "칸마다 판 수",
-                f"{args.games}판에서 시작. 1 대 20의 95% 구간이 40이나 250에 걸치면 두 배씩 최대 {args.max_games:,}판 "
+                f"1 대 20은 {args.games}판, 1 대 10과 10 대 20은 {side_games}판에서 시작. 1 대 20의 95% 구간이 40이나 250에 걸치면 두 배씩 최대 {args.max_games:,}판 "
                 f"(오프닝 {len(ctx.openings)}개로는 한 대진에 최대 {measure.max_match_games(ctx.openings, args.max_games):,}판)",
             ),
         ],
