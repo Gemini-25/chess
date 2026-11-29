@@ -149,7 +149,7 @@ impl Default for Abilities {
 pub enum Flaw {
     #[default]
     None,
-    /// Mental pinned at 3 and shaken as soon as the own score is -30 cp.
+    /// Mental pinned at 6 and shaken as soon as the own score is -60 cp.
     GlassMental,
     /// Endgame knowledge pinned at 3.
     Endgame,
@@ -514,8 +514,8 @@ impl Profile {
     /// * referee: every ability 20, no personality, neutral group weights;
     ///   only `talent.pack_level` is taken from the profile;
     /// * awakened talent (`talent.stage >= 1`): every ability 20, except
-    ///   that `glass_mental` pins mental at 3 (and moves the tilt threshold
-    ///   to -30 cp), `endgame` pins endgame knowledge at 3 and
+    ///   that `glass_mental` pins mental at 6 (and moves the tilt threshold
+    ///   to -60 cp), `endgame` pins endgame knowledge at 3 and
     ///   `budget_binge` pins the budget habit at -2.00;
     /// * everybody else: the stored values (a flaw does nothing at stage 0).
     pub fn effective(&self) -> Effective {

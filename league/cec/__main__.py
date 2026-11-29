@@ -29,8 +29,10 @@ def _load_config(args):
     overrides = {}
     if getattr(args, "base_budget", None):
         overrides.setdefault("budget", {})["base_budget"] = int(args.base_budget)
-    if getattr(args, "referee_family", None) or getattr(args, "family", None):
-        overrides.setdefault("referee", {})["family"] = args.referee_family or args.family
+    # --family changes the players only; the referee stays the configured
+    # alpha-beta referee unless --referee-family names another family.
+    if getattr(args, "referee_family", None):
+        overrides.setdefault("referee", {})["family"] = args.referee_family
     return config.with_overrides(overrides) if overrides else config
 
 
@@ -158,8 +160,8 @@ def build_parser():
     def common(p):
         p.add_argument("--config", default=None, help="path to league.toml")
         p.add_argument("--base-budget", type=int, default=None, help="B (default: configuration)")
-        p.add_argument("--family", default=None, help="play every profile as this family")
-        p.add_argument("--referee-family", default=None, help="family of the referee")
+        p.add_argument("--family", default=None, help="play every player profile as this family (not the referee)")
+        p.add_argument("--referee-family", default=None, help="family of the referee (default: the referee profile's)")
         p.add_argument("--quiet", action="store_true")
 
     play = sub.add_parser("play", help="play one game")

@@ -1,0 +1,23 @@
+{
+  "name": "perfect",
+  "family": "knowledge",
+  "abilities": {
+    "calc": 20,
+    "vision": 20,
+    "focus": 20,
+    "mental": 20,
+    "opening": 20,
+    "endgame": 20,
+    "positional": 20,
+    "memory": 20,
+    "diligence": 20
+  },
+  "personality": {
+    "aggression": 0,
+    "materialism": 0,
+    "structure": 0,
+    "trade": 0,
+    "contempt": 0,
+    "budget_habit": 0
+  }
+}

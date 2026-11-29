@@ -377,6 +377,9 @@ class FakeConfig:
     def style_window_cp(self, stage):
         return profiles.STYLE_WINDOWS[stage]
 
+    def pack_level(self, family, stage):
+        return profiles.default_pack_level(stage)
+
 
 class FakeContext:
     config = FakeConfig()
@@ -560,13 +563,14 @@ class RefereeFieldsTest(unittest.TestCase):
 class ReportTest(unittest.TestCase):
     rungs = talent.pack_rungs(2.0, 2)
 
-    def outcome(self, step=100.0, drop=None):
+    def outcome(self, step=100.0, drop=None, wins=None):
         needed = self.rungs
         matches = []
         results = []
+        fixed = wins
         for i, (low, high) in enumerate(zip(needed, needed[1:])):
             a, b = talent.rung_label(high), talent.rung_label(low)
-            wins = 30 if step < 150 else 38
+            wins = fixed if fixed is not None else (30 if step < 150 else 38)
             stats = {"games": 40, "wins": wins, "draws": 0, "losses": 40 - wins, "score": wins / 40, "elo": 0.0, "se": 1.0}
             if drop != i:
                 matches.append({"a": a, "b": b, "stats": stats, "kind": "chain", "low": low, "high": high})
@@ -585,6 +589,25 @@ class ReportTest(unittest.TestCase):
         self.assertIn("--ladder budget", "\n".join(talent.ladder_lines(outcome)))
         self.assertNotIn("--ladder", "\n".join(talent.ladder_lines(outcome, "limit")))
         self.assertEqual(talent.wide_steps(self.outcome()), [])
+
+    def test_steps_that_do_not_go_up_are_flagged(self):
+        flat = self.outcome(wins=14)
+        self.assertTrue(talent.flat_steps(flat))
+        self.assertEqual(talent.flat_steps(self.outcome()), [])
+        text = "\n".join(talent.ladder_lines(flat))
+        self.assertIn("강하지 않은", text)
+        self.assertIn("--ladder budget", text)
+        self.assertNotIn("--ladder", "\n".join(talent.ladder_lines(flat, "limit")))
+        flaws = sorted(profiles.REAL_FLAWS)
+        self.assertIn("사다리 칸이 오르지 않음", talent.completion_gaps(400, 30000, 30000, flaws, [], talent.flat_steps(flat)))
+        self.assertEqual(talent.completion_gaps(400, 30000, 30000, flaws, [], []), [])
+
+    def test_the_default_ladder_follows_the_family(self):
+        self.assertEqual(talent.default_ladder(None), "pack")
+        self.assertEqual(talent.default_ladder("alphabeta"), "pack")
+        self.assertEqual(talent.default_ladder("baseline"), "pack")
+        for family in ("human", "knowledge", "mcts", "planner"):
+            self.assertEqual(talent.default_ladder(family), "budget")
 
     def test_probe_rule_text(self):
         self.assertIn("건너뛰는 칸 없음", talent.probe_rule_text(40, -1))

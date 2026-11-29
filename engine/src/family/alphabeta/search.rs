@@ -13,8 +13,14 @@
 //! finer ordering, ...) is reserved for the family pack and is deliberately
 //! absent here: it lives in the submodule `pack`, whose two tree functions
 //! replace `negamax` and `quiescence` when `talent.pack_level` is 1 or more
-//! (`Searcher::node` is the switch). Without the pack none of that code
-//! runs, so a search at pack level 0 is exactly the normal search.
+//! (`AlphaBetaTree::node` is the switch). Without the pack none of that
+//! code runs, so a search at pack level 0 is exactly the normal search.
+//!
+//! Other families: the searcher is generic over a `TreePolicy`, which
+//! decides what happens below the root and may hook into the root (see
+//! the trait). The alpha-beta family is `AlphaBetaTree`, whose hooks are
+//! the defaults; `Searcher::embedded` opens the tree functions to a family
+//! with its own search (MCTS leaves).
 //!
 //! Ability levers inside the search (see `params`): "vision" limits the
 //! number of quiet moves a node looks at and coarsens the ordering; "focus"
@@ -54,15 +60,26 @@ use crate::movegen::{generate_legal, generate_noisy, MoveList, MAX_MOVES};
 use crate::position::Position;
 use crate::types::{Color, Move, PieceType, Square, NO_SQUARE};
 
-use super::noise::Noise;
+use crate::family::common::budget::Budget;
+use crate::family::common::driver::CoreOutcome;
+use crate::family::common::noise::Noise;
+use crate::family::common::style::strike_out;
+use crate::family::common::tt::{score_from_tt, score_to_tt, Bound, TransTable};
+
 use super::ordering::{
     pick_next, piece_to, score_moves, score_noisy, History, Killers, PackTables, SCORE_KILLER,
 };
 use super::params::{PackFeatures, SearchParams};
-use super::time::Budget;
-use super::tt::{score_from_tt, score_to_tt, Bound, TransTable};
 
-mod pack;
+// Shared with the other families (`common`); re-exported under the
+// Milestone 2 paths.
+pub use crate::family::common::driver::StopReason;
+pub use crate::family::common::style::{
+    StyleCandidate, StyleOff, StyleOutcome, StylePass, STYLE_MAX_ABS_SCORE_CP,
+    STYLE_PASS_BUDGET_DIVISOR,
+};
+
+pub(crate) mod pack;
 
 pub const INFINITY: i32 = 32_000;
 /// Scores of at least this magnitude are never touched by root noise (all
@@ -72,15 +89,15 @@ const NOISE_FREE_BOUND: i32 = MATE_BOUND - 1000;
 const POLL_INTERVAL_MASK: u64 = 1023;
 
 /// Null-move pruning: minimum depth and depth reduction.
-const NULL_MIN_DEPTH: i32 = 3;
-const NULL_REDUCTION: i32 = 2;
+pub(crate) const NULL_MIN_DEPTH: i32 = 3;
+pub(crate) const NULL_REDUCTION: i32 = 2;
 /// One more ply of reduction from this depth on.
-const NULL_DEEP_DEPTH: i32 = 6;
+pub(crate) const NULL_DEEP_DEPTH: i32 = 6;
 
 /// Late-move reductions start at this depth ...
-const LMR_MIN_DEPTH: i32 = 3;
+pub(crate) const LMR_MIN_DEPTH: i32 = 3;
 /// ... and after this many moves (one more in PV nodes and at the root).
-const LMR_MIN_MOVES: usize = 3;
+pub(crate) const LMR_MIN_MOVES: usize = 3;
 
 /// Aspiration windows start at this depth with this half-width.
 const ASPIRATION_MIN_DEPTH: i32 = 4;
@@ -88,18 +105,11 @@ const ASPIRATION_CP: i32 = 30;
 /// Beyond this half-width the window is opened completely.
 const ASPIRATION_MAX_CP: i32 = 480;
 
-/// The personality choice is switched off when the player's own score is
-/// beyond this many centipawns (either way); mate scores are beyond it.
-pub const STYLE_MAX_ABS_SCORE_CP: i32 = 200;
-/// The candidate pass runs after an iteration only while the search has
-/// used at most `node budget / STYLE_PASS_BUDGET_DIVISOR` nodes.
-pub const STYLE_PASS_BUDGET_DIVISOR: u64 = 4;
-
 /// History bonus of a quiet cutoff move: `depth * depth * this`, capped.
 const HISTORY_BONUS_PER_DEPTH2: i32 = 16;
 const HISTORY_BONUS_CAP: i32 = 1600;
 /// At most this many failed quiet moves get a history malus per node.
-const MAX_QUIETS_TRACKED: usize = 48;
+pub(crate) const MAX_QUIETS_TRACKED: usize = 48;
 
 /// `round(ln(n) * 64)` for `n = 0..=64` (hard-coded: no floating point may
 /// take part in move choice).
@@ -126,34 +136,6 @@ pub fn lmr_reduction_deep(depth: i32, move_number: usize) -> i32 {
     let d = LN_X64[depth.clamp(1, 64) as usize];
     let m = LN_X64[move_number.clamp(1, 64)];
     (3072 + d * m / 2) / 4096
-}
-
-/// Why a search ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StopReason {
-    /// The depth limit was reached (or the tree was exhausted).
-    Depth,
-    /// The hard node cap was hit.
-    Nodes,
-    /// No new iteration was started although nodes were left (the move was
-    /// forced, so the budget is saved for later moves).
-    Budget,
-    /// The wall clock ran out.
-    Time,
-    /// `stop`, or the engine's own bound after the end of input.
-    Signal,
-}
-
-impl StopReason {
-    pub const fn name(self) -> &'static str {
-        match self {
-            StopReason::Depth => "depth",
-            StopReason::Nodes => "nodes",
-            StopReason::Budget => "budget",
-            StopReason::Time => "time",
-            StopReason::Signal => "stop",
-        }
-    }
 }
 
 /// The tables a player keeps between the moves of one game.
@@ -214,69 +196,12 @@ pub struct RootMove {
     noise_known: bool,
 }
 
-/// A root move whose own score is within the style window of the best move.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StyleCandidate {
-    pub mv: Move,
-    /// The player's own score of the move: the result of the candidate
-    /// search, lowered to what deeper iterations found. At least
-    /// `best - window` and never above the best score.
-    pub score: i32,
-    /// The line the candidate search found, starting with `mv`.
-    pub pv: Vec<Move>,
-}
-
-/// Why the personality choice did not take place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StyleOff {
-    /// Exactly one legal move.
-    Forced,
-    /// No candidate pass could run within its share of the budget, so no
-    /// move was compared with the best.
-    Depth,
-    /// The player's own score is beyond `STYLE_MAX_ABS_SCORE_CP`.
-    Score,
-    /// A mate is in sight (for either side).
-    Mate,
-}
-
-impl StyleOff {
-    pub const fn name(self) -> &'static str {
-        match self {
-            StyleOff::Forced => "forced",
-            StyleOff::Depth => "depth",
-            StyleOff::Score => "score",
-            StyleOff::Mate => "mate",
-        }
+impl RootMove {
+    /// A root move that has not been searched yet (for a policy that adds
+    /// root moves during the search).
+    pub(crate) fn new(mv: Move) -> RootMove {
+        RootMove { mv, score: -INFINITY, noise: 0, depth: 0, noise_known: false }
     }
-}
-
-/// What the search knows about the alternatives to its best move.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StyleOutcome {
-    /// The search ran without the candidate pass (the referee).
-    Disabled,
-    Off(StyleOff),
-    /// The candidates that are still within the window of the final best
-    /// score, in search order. The best move itself is not in the list.
-    On {
-        /// Iteration of the candidate pass (the depth the candidates were
-        /// compared with the best move at).
-        depth: u32,
-        /// Final score of the best move.
-        best_score: i32,
-        /// Style window in centipawns.
-        window: i32,
-        candidates: Vec<StyleCandidate>,
-    },
-}
-
-/// Result of the latest candidate pass.
-struct StylePass {
-    depth: u32,
-    /// Best move of that iteration with its score and line.
-    best: StyleCandidate,
-    candidates: Vec<StyleCandidate>,
 }
 
 /// Everything one search needs besides the tables and the monitor.
@@ -295,6 +220,10 @@ pub struct SearchInput<'a> {
     /// True: run the style candidate pass after every iteration (every
     /// player, with or without a personality). False for the referee.
     pub style: bool,
+    /// `go searchmoves`: only these root moves are searched (`None`: all).
+    /// Moves that are not legal here are ignored; when none is left, every
+    /// legal move is searched.
+    pub searchmoves: Option<Vec<Move>>,
 }
 
 /// The result of one search.
@@ -319,54 +248,238 @@ pub struct Outcome {
     pub style: StyleOutcome,
 }
 
-pub struct Searcher<'a> {
-    pos: Position,
-    eval: &'a EvalParams,
-    tt: &'a mut TransTable,
-    history: &'a mut History,
-    pack_tables: &'a mut PackTables,
+impl Outcome {
+    /// The family-independent part, for `common::driver`.
+    pub fn into_core(self) -> CoreOutcome {
+        CoreOutcome {
+            best_move: self.best_move,
+            score: self.score,
+            pv: self.pv,
+            nodes: self.nodes,
+            qnodes: self.qnodes,
+            style_nodes: self.style_nodes,
+            depth: self.depth,
+            stop: self.stop,
+            style: self.style,
+        }
+    }
+}
+
+/// What `Searcher::run` does after an iteration (`TreePolicy::after_iteration`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IterNext {
+    /// Go on with the next depth.
+    Deeper,
+    /// Search the same depth again (the policy added root moves).
+    RepeatDepth,
+}
+
+/// How the tree below the root is searched.
+///
+/// The searcher (iterative deepening, aspiration windows, the root, the
+/// candidate pass, node accounting, quiescence and the normal tree
+/// function) is shared; a policy decides what happens below the root and
+/// may hook into the root. Alpha-beta is `AlphaBetaTree`. Every hook has a
+/// default that does what Milestone 2 did, and the policy is a type
+/// parameter, resolved at compile time: the alpha-beta search pays nothing
+/// for the hooks (no run-time branch per node).
+pub trait TreePolicy: Sized {
+    /// Searches a position below the root (`Searcher::node`).
+    #[allow(clippy::too_many_arguments)]
+    fn node(
+        s: &mut Searcher<'_, Self>,
+        depth: i32,
+        ply: usize,
+        alpha: i32,
+        beta: i32,
+        is_pv: bool,
+        can_null: bool,
+        last_to: Square,
+    ) -> i32;
+
+    /// The static evaluation as the player sees it (`&mut` so that a policy
+    /// may keep a cache).
+    fn static_eval(s: &mut Searcher<'_, Self>) -> i32;
+
+    /// In `Searcher::with_tree`, right after the root moves are set up.
+    /// Uses no nodes.
+    fn init_root(_s: &mut Searcher<'_, Self>) {}
+
+    /// In `Searcher::run`, after the first poll and before the first
+    /// iteration. May use nodes (through `may_enter_node`/`count_node`).
+    fn prepare_root(_s: &mut Searcher<'_, Self>) {}
+
+    /// After a completed iteration (and its candidate pass).
+    fn after_iteration(_s: &mut Searcher<'_, Self>, _depth: u32, _score: i32) -> IterNext {
+        IterNext::Deeper
+    }
+
+    /// Bonus added to the score of root move `index` (like its root noise).
+    fn root_bonus(_s: &Searcher<'_, Self>, _index: usize) -> i32 {
+        0
+    }
+
+    /// The candidate pass runs only while the search has used at most this
+    /// many nodes (a quarter of the move's allowance).
+    fn style_node_cap(s: &Searcher<'_, Self>) -> u64 {
+        s.node_limit / STYLE_PASS_BUDGET_DIVISOR
+    }
+}
+
+/// The alpha-beta family's tree: the normal search, or the pack search when
+/// the family pack is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AlphaBetaTree;
+
+impl TreePolicy for AlphaBetaTree {
+    #[inline]
+    fn node(
+        s: &mut Searcher<'_, Self>,
+        depth: i32,
+        ply: usize,
+        alpha: i32,
+        beta: i32,
+        is_pv: bool,
+        can_null: bool,
+        last_to: Square,
+    ) -> i32 {
+        if s.pack_on {
+            s.pack_negamax(depth, ply, alpha, beta, is_pv, can_null, last_to, !is_pv)
+        } else {
+            s.negamax(depth, ply, alpha, beta, is_pv, can_null, last_to)
+        }
+    }
+
+    #[inline]
+    fn static_eval(s: &mut Searcher<'_, Self>) -> i32 {
+        s.noisy_eval()
+    }
+}
+
+pub struct Searcher<'a, T: TreePolicy = AlphaBetaTree> {
+    pub(crate) pos: Position,
+    pub(crate) eval: &'a EvalParams,
+    pub(crate) tt: &'a mut TransTable,
+    pub(crate) history: &'a mut History,
+    pub(crate) pack_tables: &'a mut PackTables,
     /// Features of the family pack (all off at pack level 0).
-    pack: PackFeatures,
+    pub(crate) pack: PackFeatures,
     /// True when any pack feature is on: the pack search then replaces the
     /// normal tree functions.
-    pack_on: bool,
+    pub(crate) pack_on: bool,
     /// Per-ply data of the pack search.
-    stack: Vec<pack::Frame>,
+    pub(crate) stack: Vec<pack::Frame>,
     /// Depth of the running iteration.
-    root_depth: i32,
-    killers: Killers,
+    pub(crate) root_depth: i32,
+    pub(crate) killers: Killers,
     monitor: &'a mut dyn SearchMonitor,
     deadline: Option<Deadline>,
-    node_limit: u64,
+    pub(crate) node_limit: u64,
     nodes: u64,
-    qnodes: u64,
+    pub(crate) qnodes: u64,
     style_nodes: u64,
     stop: Option<StopReason>,
-    root_side: Color,
-    params: SearchParams,
-    noise: Noise,
+    pub(crate) root_side: Color,
+    pub(crate) params: SearchParams,
+    pub(crate) noise: Noise,
     /// Triangular PV table: `pv[ply]` holds the line found from `ply`.
-    pv: Vec<[Move; MAX_PLY + 1]>,
-    pv_len: [usize; MAX_PLY + 2],
-    root_moves: Vec<RootMove>,
-    root_in_check: bool,
+    pub(crate) pv: Vec<[Move; MAX_PLY + 1]>,
+    pub(crate) pv_len: [usize; MAX_PLY + 2],
+    pub(crate) root_moves: Vec<RootMove>,
+    pub(crate) root_in_check: bool,
     /// Best root move adopted so far: (move, score, line).
-    best: Option<(Move, i32, Vec<Move>)>,
+    pub(crate) best: Option<(Move, i32, Vec<Move>)>,
     style_on: bool,
     /// Candidate pass of the last completed iteration (`None` when that
     /// iteration's score switched the choice off).
     style: Option<StylePass>,
+    /// The tree policy and its state.
+    pub(crate) tree: T,
 }
 
-impl<'a> Searcher<'a> {
+impl<'a> Searcher<'a, AlphaBetaTree> {
+    /// The alpha-beta family's searcher.
     pub fn new(
         input: &SearchInput<'a>,
         tables: &'a mut Tables,
         monitor: &'a mut dyn SearchMonitor,
     ) -> Searcher<'a> {
+        Searcher::with_tree(input, tables, monitor, AlphaBetaTree)
+    }
+
+    /// A searcher without root moves, for a family that calls the
+    /// alpha-beta tree functions from its own search (the MCTS leaves): it
+    /// moves through the tree with `enter`/`leave` and searches with
+    /// `qsearch_here`/`negamax_here`. Node accounting, polling and the
+    /// node limit are those of every search.
+    pub fn embedded(
+        input: &SearchInput<'a>,
+        tables: &'a mut Tables,
+        monitor: &'a mut dyn SearchMonitor,
+    ) -> Searcher<'a> {
+        Searcher::build(input, tables, monitor, AlphaBetaTree)
+    }
+
+    /// Quiescence search of the current position (`embedded`).
+    pub fn qsearch_here(&mut self, ply: usize, alpha: i32, beta: i32) -> i32 {
+        if self.pack_on {
+            self.pack_quiescence(ply, 0, NO_SQUARE, alpha, beta)
+        } else {
+            self.quiescence(ply, 0, NO_SQUARE, alpha, beta)
+        }
+    }
+
+    /// Alpha-beta search of the current position to `depth` (`embedded`).
+    pub fn negamax_here(&mut self, depth: i32, ply: usize, alpha: i32, beta: i32) -> i32 {
+        AlphaBetaTree::node(self, depth, ply, alpha, beta, true, true, NO_SQUARE)
+    }
+
+    /// Makes `m` (a legal move here) without counting a node (`embedded`:
+    /// for a node rule that counts only some of the moves a family makes to
+    /// reach a position). `leave` takes it back.
+    pub(crate) fn walk(&mut self, m: Move) {
+        self.pos.make_move(m);
+    }
+
+    /// Sends a progress report to the monitor (`embedded`: the family
+    /// reports its own progress).
+    pub(crate) fn report_info(&mut self, info: &SearchInfo) {
+        self.monitor.on_info(info);
+    }
+
+    /// Lifts a stop caused by the node limit, so that a family that ran one
+    /// stage of a move under a lower limit (`set_node_limit`) can go on
+    /// under the full one. Any other stop stays.
+    pub(crate) fn resume_after_node_limit(&mut self) {
+        if self.stop == Some(StopReason::Nodes) {
+            self.stop = None;
+        }
+    }
+}
+
+impl<'a, T: TreePolicy> Searcher<'a, T> {
+    /// A searcher with the tree policy `tree`.
+    pub fn with_tree(
+        input: &SearchInput<'a>,
+        tables: &'a mut Tables,
+        monitor: &'a mut dyn SearchMonitor,
+        tree: T,
+    ) -> Searcher<'a, T> {
+        let mut s = Searcher::build(input, tables, monitor, tree);
+        s.init_root_moves(input.searchmoves.as_deref());
+        T::init_root(&mut s);
+        s
+    }
+
+    fn build(
+        input: &SearchInput<'a>,
+        tables: &'a mut Tables,
+        monitor: &'a mut dyn SearchMonitor,
+        tree: T,
+    ) -> Searcher<'a, T> {
         tables.fit(&input.params);
         let pos = input.position.clone();
-        let mut s = Searcher {
+        Searcher {
             root_side: pos.side_to_move(),
             root_in_check: pos.in_check(),
             pos,
@@ -394,13 +507,14 @@ impl<'a> Searcher<'a> {
             best: None,
             style_on: input.style,
             style: None,
-        };
-        s.init_root_moves();
-        s
+            tree,
+        }
     }
 
     /// Root moves in their static order: table move, captures, quiet moves.
-    fn init_root_moves(&mut self) {
+    /// `only` (`go searchmoves`) keeps just those moves, unless none of them
+    /// is legal here.
+    fn init_root_moves(&mut self, only: Option<&[Move]>) {
         let mut list = MoveList::new();
         generate_legal(&self.pos, &mut list);
         let tt_move = self.tt.probe(self.pos.key()).map(|h| h.mv).unwrap_or(Move::NULL);
@@ -425,6 +539,11 @@ impl<'a> Searcher<'a> {
                 noise_known: false,
             });
         }
+        if let Some(only) = only {
+            if self.root_moves.iter().any(|r| only.contains(&r.mv)) {
+                self.root_moves.retain(|r| only.contains(&r.mv));
+            }
+        }
     }
 
     pub fn nodes(&self) -> u64 {
@@ -443,8 +562,58 @@ impl<'a> Searcher<'a> {
         self.stop
     }
 
+    /// The tree policy and its state.
+    pub fn tree(&self) -> &T {
+        &self.tree
+    }
+
+    pub fn tree_mut(&mut self) -> &mut T {
+        &mut self.tree
+    }
+
+    /// The current position of the search.
+    pub fn pos(&self) -> &Position {
+        &self.pos
+    }
+
+    /// Replaces the node limit (for a family that splits one move into
+    /// stages; the count so far is kept).
+    pub fn set_node_limit(&mut self, limit: u64) {
+        self.node_limit = limit;
+    }
+
+    /// Continues the node count of an earlier stage of the same move (for a
+    /// family that splits one move into stages): the count starts at
+    /// `nodes`, so the node limit and the polls every 1024 nodes refer to
+    /// the whole move.
+    pub(crate) fn continue_count(&mut self, nodes: u64) {
+        self.nodes = nodes;
+    }
+
+    /// True when a wall-clock search is past its soft deadline (never with
+    /// a node budget).
+    pub(crate) fn soft_expired(&self) -> bool {
+        self.deadline.as_ref().is_some_and(|d| d.soft_expired())
+    }
+
+    /// Makes `m` (a legal move here) as a new node: false, and nothing
+    /// made, when the node limit is reached (the search then stops).
+    pub fn enter(&mut self, m: Move) -> bool {
+        if !self.may_enter_node() {
+            return false;
+        }
+        self.pos.make_move(m);
+        self.count_node();
+        true
+    }
+
+    /// Takes back the move of the last `enter`.
+    pub fn leave(&mut self) {
+        self.pos.unmake_move();
+    }
+
     #[inline]
-    fn stopped(&self) -> bool {
+    pub(crate) fn stopped(&self) -> bool {
         self.stop.is_some()
     }
 
@@ -456,7 +625,7 @@ impl<'a> Searcher<'a> {
     /// Checks the node cap before entering a new node. Returns false (and
     /// flags the stop) when no node is left.
     #[inline]
-    fn may_enter_node(&mut self) -> bool {
+    pub(crate) fn may_enter_node(&mut self) -> bool {
         if self.nodes >= self.node_limit {
             if self.stop.is_none() {
                 self.stop = Some(StopReason::Nodes);
@@ -467,7 +636,7 @@ impl<'a> Searcher<'a> {
     }
 
     #[inline]
-    fn count_node(&mut self) {
+    pub(crate) fn count_node(&mut self) {
         self.nodes += 1;
         if self.nodes & POLL_INTERVAL_MASK == 0 {
             self.poll();
@@ -492,7 +661,7 @@ impl<'a> Searcher<'a> {
 
     /// Value of a draw for the side to move.
     #[inline]
-    fn draw_value(&self) -> i32 {
+    pub(crate) fn draw_value(&self) -> i32 {
         if self.pos.side_to_move() == self.root_side {
             self.params.draw_score
         } else {
@@ -500,9 +669,17 @@ impl<'a> Searcher<'a> {
         }
     }
 
-    /// Static evaluation as the player sees it (noise included).
+    /// Static evaluation as the player sees it: the policy's
+    /// (`TreePolicy::static_eval`; alpha-beta: `noisy_eval`).
     #[inline]
-    fn static_eval(&self) -> i32 {
+    pub(crate) fn static_eval(&mut self) -> i32 {
+        T::static_eval(self)
+    }
+
+    /// The full evaluation with the player's parameters plus its
+    /// evaluation noise.
+    #[inline]
+    pub(crate) fn noisy_eval(&self) -> i32 {
         let v = evaluate(&self.pos, self.eval);
         if self.noise.eval_amp() == 0 {
             v
@@ -511,7 +688,7 @@ impl<'a> Searcher<'a> {
         }
     }
 
-    fn update_pv(&mut self, ply: usize, m: Move) {
+    pub(crate) fn update_pv(&mut self, ply: usize, m: Move) {
         if ply >= MAX_PLY {
             return;
         }
@@ -525,7 +702,7 @@ impl<'a> Searcher<'a> {
 
     /// Does the side to move own anything besides king and pawns?
     #[inline]
-    fn has_non_pawn_material(&self) -> bool {
+    pub(crate) fn has_non_pawn_material(&self) -> bool {
         let us = self.pos.side_to_move();
         let pawns_and_king =
             self.pos.pieces(us, PieceType::Pawn) | self.pos.pieces(us, PieceType::King);
@@ -539,7 +716,14 @@ impl<'a> Searcher<'a> {
     /// `QS_FULL_PLIES` on only recaptures on `last_to` (which keeps the
     /// tree finite when both sides have many pawns about to promote).
     /// In check: every evasion, at any depth.
-    fn quiescence(&mut self, ply: usize, qply: u32, last_to: Square, mut alpha: i32, beta: i32) -> i32 {
+    pub(crate) fn quiescence(
+        &mut self,
+        ply: usize,
+        qply: u32,
+        last_to: Square,
+        mut alpha: i32,
+        beta: i32,
+    ) -> i32 {
         if self.stopped() {
             return 0;
         }
@@ -620,7 +804,7 @@ impl<'a> Searcher<'a> {
     /// destination square of the move that led here (`NO_SQUARE` after a
     /// null move).
     #[allow(clippy::too_many_arguments)]
-    fn negamax(
+    pub(crate) fn negamax(
         &mut self,
         mut depth: i32,
         ply: usize,
@@ -817,11 +1001,12 @@ impl<'a> Searcher<'a> {
         best
     }
 
-    /// Searches the node below the root with the normal search or, when the
-    /// family pack is on, with the pack search.
+    /// Searches the node below the root with the policy's tree function
+    /// (alpha-beta: the normal search or, when the family pack is on, the
+    /// pack search).
     #[inline]
     #[allow(clippy::too_many_arguments)]
-    fn node(
+    pub(crate) fn node(
         &mut self,
         depth: i32,
         ply: usize,
@@ -831,16 +1016,19 @@ impl<'a> Searcher<'a> {
         can_null: bool,
         last_to: Square,
     ) -> i32 {
-        if self.pack_on {
-            self.pack_negamax(depth, ply, alpha, beta, is_pv, can_null, last_to, !is_pv)
-        } else {
-            self.negamax(depth, ply, alpha, beta, is_pv, can_null, last_to)
-        }
+        T::node(self, depth, ply, alpha, beta, is_pv, can_null, last_to)
     }
 
     /// A quiet move refuted the node: remember it as a killer and move the
     /// history of it up and of the quiet moves tried before it down.
-    fn reward_quiet_cutoff(&mut self, side: Color, m: Move, ply: usize, depth: i32, failed: &[Move]) {
+    pub(crate) fn reward_quiet_cutoff(
+        &mut self,
+        side: Color,
+        m: Move,
+        ply: usize,
+        depth: i32,
+        failed: &[Move],
+    ) {
         self.killers.add(ply, m, self.params.killer_slots);
         let bonus = (depth * depth * HISTORY_BONUS_PER_DEPTH2).min(HISTORY_BONUS_CAP);
         self.history.update(side, m, bonus);
@@ -851,13 +1039,13 @@ impl<'a> Searcher<'a> {
 
     /// Searches the position after root move `index` (already made) to
     /// `depth` and returns its value for the root side in the window
-    /// `(alpha, beta)`, root noise included.
-    fn root_child(&mut self, index: usize, depth: i32, alpha: i32, beta: i32, is_pv: bool) -> i32 {
+    /// `(alpha, beta)`, root noise (and the policy's root bonus) included.
+    pub(crate) fn root_child(&mut self, index: usize, depth: i32, alpha: i32, beta: i32, is_pv: bool) -> i32 {
         if !self.root_moves[index].noise_known {
             self.root_moves[index].noise = self.noise.root(self.pos.key());
             self.root_moves[index].noise_known = true;
         }
-        let noise = self.root_moves[index].noise;
+        let noise = self.root_moves[index].noise + T::root_bonus(self, index);
         let to = self.root_moves[index].mv.to_sq();
         if self.pack_on {
             // The pack's continuation history wants to know the move that
@@ -974,7 +1162,7 @@ impl<'a> Searcher<'a> {
     /// nothing is searched while the score switches the choice off. When
     /// the node cap ends a pass early, the candidates found so far stand.
     fn style_pass(&mut self, depth: u32, best_score: i32) {
-        if self.root_moves.len() < 2 || self.nodes > self.node_limit / STYLE_PASS_BUDGET_DIVISOR {
+        if self.root_moves.len() < 2 || self.nodes > T::style_node_cap(self) {
             return;
         }
         self.style = None;
@@ -1036,42 +1224,17 @@ impl<'a> Searcher<'a> {
     /// score from the pass is below `score - window`, or when a deeper
     /// iteration searched it and found it below `score - window`.
     fn style_outcome(&mut self, best_move: Move, score: i32) -> StyleOutcome {
-        if !self.style_on {
-            return StyleOutcome::Disabled;
-        }
-        if self.root_moves.len() < 2 {
-            return StyleOutcome::Off(StyleOff::Forced);
-        }
-        if score.abs() >= MATE_BOUND {
-            return StyleOutcome::Off(StyleOff::Mate);
-        }
-        if score.abs() > STYLE_MAX_ABS_SCORE_CP {
-            return StyleOutcome::Off(StyleOff::Score);
-        }
-        let Some(pass) = self.style.take() else {
-            return StyleOutcome::Off(StyleOff::Depth);
-        };
-        let window = self.params.style_window_cp.max(0);
-        let floor = score - window;
+        let pass = self.style.take();
         let roots = &self.root_moves;
-        let mut candidates = Vec::new();
-        for mut c in std::iter::once(pass.best).chain(pass.candidates) {
-            if c.mv == best_move || c.score < floor {
-                continue;
-            }
-            let Some(root) = roots.iter().find(|r| r.mv == c.mv) else {
-                continue;
-            };
-            if root.depth > pass.depth {
-                if root.score < floor {
-                    continue;
-                }
-                c.score = c.score.min(root.score);
-            }
-            c.score = c.score.min(score);
-            candidates.push(c);
-        }
-        StyleOutcome::On { depth: pass.depth, best_score: score, window, candidates }
+        strike_out(
+            self.style_on,
+            roots.len(),
+            pass,
+            self.params.style_window_cp,
+            best_move,
+            score,
+            |mv| roots.iter().find(|r| r.mv == mv).map(|r| (r.depth, r.score)),
+        )
     }
 
     /// Iterative deepening up to `max_depth` within `budget`.
@@ -1107,6 +1270,7 @@ impl<'a> Searcher<'a> {
 
         // A stop that is already pending must not cost 1024 nodes.
         self.poll();
+        T::prepare_root(&mut self);
 
         let max_depth = max_depth.clamp(1, (MAX_PLY - 2) as u32);
         let mut completed_depth = 0u32;
@@ -1168,7 +1332,10 @@ impl<'a> Searcher<'a> {
             if self.style_on {
                 self.style_pass(depth, score);
             }
-            depth += 1;
+            match T::after_iteration(&mut self, depth, score) {
+                IterNext::Deeper => depth += 1,
+                IterNext::RepeatDepth => {}
+            }
         }
 
         let (best_move, score, pv) = match self.best.take() {
@@ -1191,9 +1358,20 @@ impl<'a> Searcher<'a> {
     }
 }
 
-/// Runs one complete search.
+/// Runs one complete search of the alpha-beta family.
 pub fn search(input: &SearchInput<'_>, tables: &mut Tables, monitor: &mut dyn SearchMonitor) -> Outcome {
     let searcher = Searcher::new(input, tables, monitor);
+    searcher.run(input.max_depth, input.budget, input.report)
+}
+
+/// Runs one complete search with the tree policy `tree`.
+pub fn search_with<T: TreePolicy>(
+    input: &SearchInput<'_>,
+    tables: &mut Tables,
+    monitor: &mut dyn SearchMonitor,
+    tree: T,
+) -> Outcome {
+    let searcher = Searcher::with_tree(input, tables, monitor, tree);
     searcher.run(input.max_depth, input.budget, input.report)
 }
 
@@ -1221,6 +1399,7 @@ mod tests {
             deadline: None,
             report: false,
             style: false,
+            searchmoves: None,
         }
     }
 
@@ -1465,5 +1644,222 @@ mod tests {
             assert_eq!(Score::from_internal(out.score), Score::Mate(2), "seed {seed}");
             assert!(["c6b6", "c6c7"].contains(&out.best_move.to_uci().as_str()), "seed {seed}");
         }
+    }
+}
+
+/// The tree-policy hooks and the embedded searcher.
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    use crate::family::{EngineOptions, SilentMonitor};
+    use crate::profile::Profile;
+
+    const MIDDLEGAME: &str = "r2q1rk1/pp2bppp/2n1bn2/3p4/3P4/2NBBN2/PP3PPP/R2Q1RK1 w - - 4 11";
+
+    /// The normal tree spelled out as a policy of its own.
+    struct Plain;
+
+    impl TreePolicy for Plain {
+        fn node(
+            s: &mut Searcher<'_, Self>,
+            depth: i32,
+            ply: usize,
+            alpha: i32,
+            beta: i32,
+            is_pv: bool,
+            can_null: bool,
+            last_to: Square,
+        ) -> i32 {
+            s.negamax(depth, ply, alpha, beta, is_pv, can_null, last_to)
+        }
+
+        fn static_eval(s: &mut Searcher<'_, Self>) -> i32 {
+            s.noisy_eval()
+        }
+    }
+
+    /// What `Probe` saw (shared, because `run` consumes the searcher).
+    #[derive(Default)]
+    struct Log {
+        initialised: usize,
+        /// Nodes and completed iterations when `prepare_root` ran.
+        prepared: Option<(u64, usize)>,
+        iterations: Vec<u32>,
+    }
+
+    /// Records the hooks it sees; repeats depth 2 once and favours one root
+    /// move by a bonus.
+    #[derive(Default)]
+    struct Probe {
+        favour: Option<Move>,
+        bonus: i32,
+        repeated: bool,
+        log: std::rc::Rc<std::cell::RefCell<Log>>,
+    }
+
+    impl TreePolicy for Probe {
+        fn node(
+            s: &mut Searcher<'_, Self>,
+            depth: i32,
+            ply: usize,
+            alpha: i32,
+            beta: i32,
+            is_pv: bool,
+            can_null: bool,
+            last_to: Square,
+        ) -> i32 {
+            s.negamax(depth, ply, alpha, beta, is_pv, can_null, last_to)
+        }
+
+        fn static_eval(s: &mut Searcher<'_, Self>) -> i32 {
+            s.noisy_eval()
+        }
+
+        fn init_root(s: &mut Searcher<'_, Self>) {
+            s.tree.log.borrow_mut().initialised = s.root_moves.len();
+        }
+
+        fn prepare_root(s: &mut Searcher<'_, Self>) {
+            let done = s.tree.log.borrow().iterations.len();
+            s.tree.log.borrow_mut().prepared = Some((s.nodes(), done));
+        }
+
+        fn after_iteration(s: &mut Searcher<'_, Self>, depth: u32, _score: i32) -> IterNext {
+            s.tree.log.borrow_mut().iterations.push(depth);
+            if depth == 2 && !s.tree.repeated {
+                s.tree.repeated = true;
+                return IterNext::RepeatDepth;
+            }
+            IterNext::Deeper
+        }
+
+        fn root_bonus(s: &Searcher<'_, Self>, index: usize) -> i32 {
+            if Some(s.root_moves[index].mv) == s.tree.favour {
+                s.tree.bonus
+            } else {
+                0
+            }
+        }
+    }
+
+    fn player_input<'a>(pos: &'a Position, eval: &'a EvalParams, nodes: u64) -> SearchInput<'a> {
+        let e = Profile::from_json(r#"{"abilities": {"focus": 3, "vision": 6}, "personality": {"aggression": 150}}"#)
+            .unwrap()
+            .effective();
+        let params = SearchParams::for_player(&e, &EngineOptions::default(), false);
+        SearchInput {
+            position: pos,
+            eval,
+            params,
+            noise: Noise::new(17, pos.side_to_move(), params.eval_noise_cp, params.root_noise_cp),
+            budget: Budget::fixed(nodes),
+            max_depth: 100,
+            deadline: None,
+            report: false,
+            style: true,
+            searchmoves: None,
+        }
+    }
+
+    #[test]
+    fn a_policy_with_the_default_hooks_searches_like_alpha_beta() {
+        let pos = Position::from_fen(MIDDLEGAME).unwrap();
+        let eval = EvalParams::full();
+        for nodes in [0u64, 1, 300, 5000, 30_000] {
+            let inp = player_input(&pos, &eval, nodes);
+            let mut a = Tables::new();
+            let mut b = Tables::new();
+            let ab = search(&inp, &mut a, &mut SilentMonitor);
+            let plain = search_with(&inp, &mut b, &mut SilentMonitor, Plain);
+            assert_eq!(ab, plain, "{nodes} nodes");
+            assert_eq!(a.tt.used(), b.tt.used());
+        }
+    }
+
+    #[test]
+    fn the_hooks_are_called_where_documented() {
+        let pos = Position::from_fen(MIDDLEGAME).unwrap();
+        let eval = EvalParams::full();
+        let mut inp = player_input(&pos, &eval, u64::MAX);
+        inp.max_depth = 4;
+        inp.noise = Noise::SILENT;
+        let mut tables = Tables::new();
+        let mut monitor = SilentMonitor;
+        let probe = Probe::default();
+        let log = std::rc::Rc::clone(&probe.log);
+        let s = Searcher::with_tree(&inp, &mut tables, &mut monitor, probe);
+        assert_eq!(log.borrow().initialised, pos.legal_moves().len());
+        assert_eq!(log.borrow().prepared, None);
+        assert_eq!(s.tree().bonus, 0);
+        let out = s.run(inp.max_depth, inp.budget, false);
+        assert_eq!(out.depth, 4);
+        // prepare_root ran before the first node and the first iteration;
+        // after_iteration saw every iteration, depth 2 twice.
+        assert_eq!(log.borrow().prepared, Some((0, 0)));
+        assert_eq!(log.borrow().iterations, vec![1, 2, 2, 3, 4]);
+        // A bonus of three pawns makes an ordinary move the best one, and
+        // its score carries the bonus like root noise.
+        let quiet = pos.parse_uci_move("a2a3").unwrap();
+        assert_ne!(out.best_move, quiet);
+        let mut tables = Tables::new();
+        let probe = Probe { favour: Some(quiet), bonus: 300, ..Probe::default() };
+        let mut monitor = SilentMonitor;
+        let s = Searcher::with_tree(&inp, &mut tables, &mut monitor, probe);
+        let favoured = s.run(inp.max_depth, inp.budget, false);
+        assert_eq!(favoured.best_move, quiet);
+        assert!(favoured.score > out.score + 150, "{} vs {}", favoured.score, out.score);
+    }
+
+    #[test]
+    fn searchmoves_restricts_the_root() {
+        let pos = Position::from_fen(MIDDLEGAME).unwrap();
+        let eval = EvalParams::full();
+        let only = vec![pos.parse_uci_move("a2a3").unwrap(), pos.parse_uci_move("h2h3").unwrap()];
+        let mut inp = player_input(&pos, &eval, 4000);
+        inp.searchmoves = Some(only.clone());
+        let out = search(&inp, &mut Tables::new(), &mut SilentMonitor);
+        assert!(only.contains(&out.best_move));
+        assert_eq!(out.root_moves.len(), 2);
+        assert_eq!(out.nodes, 4000);
+        // No allowed move is legal here: nothing is restricted.
+        inp.searchmoves = Some(vec![Move::NULL]);
+        let out = search(&inp, &mut Tables::new(), &mut SilentMonitor);
+        assert_eq!(out.root_moves.len(), pos.legal_moves().len());
+        // One allowed move: the choice is "forced".
+        inp.searchmoves = Some(vec![only[0]]);
+        let out = search(&inp, &mut Tables::new(), &mut SilentMonitor);
+        assert_eq!((out.best_move, out.style.clone()), (only[0], StyleOutcome::Off(StyleOff::Forced)));
+    }
+
+    #[test]
+    fn the_embedded_searcher_counts_every_node() {
+        let pos = Position::from_fen(MIDDLEGAME).unwrap();
+        let eval = EvalParams::full();
+        let mut inp = player_input(&pos, &eval, 600);
+        inp.style = false;
+        let mut tables = Tables::new();
+        let mut monitor = SilentMonitor;
+        let mut s = Searcher::embedded(&inp, &mut tables, &mut monitor);
+        assert!(s.root_moves().is_empty());
+        s.poll();
+        let m = pos.parse_uci_move("d3h7").unwrap();
+        assert!(s.enter(m));
+        assert_eq!(s.nodes(), 1);
+        assert_ne!(s.pos().key(), pos.key());
+        let q = s.qsearch_here(1, -INFINITY, INFINITY);
+        assert!(q.abs() < MATE_BOUND);
+        assert_eq!(s.nodes(), 1 + s.qnodes());
+        s.leave();
+        assert_eq!(s.pos().key(), pos.key());
+        let before = s.nodes();
+        let v = s.negamax_here(2, 0, -INFINITY, INFINITY);
+        assert!(!s.stopped() && s.nodes() > before && v.abs() < MATE_BOUND);
+        // The node limit holds and stops the searcher.
+        s.set_node_limit(s.nodes() + 3);
+        let _ = s.negamax_here(6, 0, -INFINITY, INFINITY);
+        assert!(s.stopped());
+        assert_eq!(s.stop_reason(), Some(StopReason::Nodes));
+        assert!(s.nodes() <= 600);
+        assert!(!s.enter(m));
     }
 }

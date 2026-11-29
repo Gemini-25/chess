@@ -2,8 +2,8 @@
 
 Started by scripts/check.sh or scripts/check.ps1:
 
-    scripts/check.sh            # cargo test --release, cargo clippy, runner unit tests
-    scripts/check.sh --full     # plus the milestone 1 and milestone 2 check tools
+    scripts/check.sh            # cargo test --release, cargo clippy, runner unit tests, MCTS tables
+    scripts/check.sh --full     # plus the milestone 1, 2 and 3 check tools
     scripts/check.sh --only runner-tests,uci-conformance
 
 The full mode needs python-chess (scripts/setup without --no-dev). Nothing is
@@ -21,8 +21,17 @@ import cec_common as c
 
 TAG = "check"
 
-QUICK = ["cargo-test", "clippy", "runner-tests"]
-FULL = QUICK + ["perft-report", "rules-cases", "uci-conformance", "difftest", "engine-checks", "runner-checks"]
+QUICK = ["cargo-test", "clippy", "runner-tests", "mcts-tables"]
+FULL = QUICK + [
+    "perft-report",
+    "rules-cases",
+    "uci-conformance",
+    "difftest",
+    "engine-checks",
+    "runner-checks",
+    "m3-engine-checks",
+    "m3-runner-checks",
+]
 
 
 def commands(step, engine, jobs, logs, python):
@@ -40,6 +49,13 @@ def commands(step, engine, jobs, logs, python):
         "engine-checks": ([python, tool("m2_engine_checks.py"), "--engine", engine, "--jobs", str(min(jobs, 2))],
                           c.REPO_ROOT, True),
         "runner-checks": ([python, tool("m2_runner_checks.py")] + runner_sections(), c.REPO_ROOT, True),
+        # The MCTS score table in the engine source matches its generator.
+        "mcts-tables": ([sys.executable, tool("gen_mcts_tables.py"), "--check"], c.REPO_ROOT, False),
+        # Robustness, determinism and node accounting of all five families
+        # (the compat section is skipped: it needs the binary of an older commit).
+        "m3-engine-checks": ([python, tool("m3_engine_checks.py"), "--engine", engine, "--jobs", str(min(jobs, 2))],
+                             c.REPO_ROOT, True),
+        "m3-runner-checks": ([sys.executable, tool("m3_runner_checks.py")], c.REPO_ROOT, False),
     }[step]
 
 

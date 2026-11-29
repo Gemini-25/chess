@@ -176,30 +176,40 @@ pub(crate) struct Facts {
     pub passed: [Bitboard; 2],
 }
 
-struct Terms<'a> {
-    pos: &'a Position,
-    k: Knowledge,
-    occ: Bitboard,
-    pawns: [Bitboard; 2],
-    ksq: [Square; 2],
-    phase: i32,
-    passed: [Bitboard; 2],
-    candidates: [Bitboard; 2],
+/// The maps and counts the terms are computed from. An evaluation extra
+/// (`EvalExtra::add_terms`) may read them once every group is computed;
+/// the maps a knowledge level does not need stay empty.
+pub struct Terms<'a> {
+    pub(crate) pos: &'a Position,
+    pub(crate) k: Knowledge,
+    pub(crate) occ: Bitboard,
+    pub(crate) pawns: [Bitboard; 2],
+    pub(crate) ksq: [Square; 2],
+    pub(crate) phase: i32,
+    pub(crate) passed: [Bitboard; 2],
+    pub(crate) candidates: [Bitboard; 2],
     /// Squares attacked by the pawns of each colour.
-    pawn_att: [Bitboard; 2],
-    att_by: [[Bitboard; 6]; 2],
-    att_all: [Bitboard; 2],
-    att2: [Bitboard; 2],
+    pub(crate) pawn_att: [Bitboard; 2],
+    pub(crate) att_by: [[Bitboard; 6]; 2],
+    pub(crate) att_all: [Bitboard; 2],
+    pub(crate) att2: [Bitboard; 2],
     /// Zone around the king of each colour (the target of the other side).
-    king_ring: [Bitboard; 2],
+    pub(crate) king_ring: [Bitboard; 2],
     /// Pieces of each colour that reach the enemy king ring.
-    k_attackers: [i32; 2],
-    k_units: [i32; 2],
-    k_ring_hits: [i32; 2],
+    pub(crate) k_attackers: [i32; 2],
+    pub(crate) k_units: [i32; 2],
+    pub(crate) k_ring_hits: [i32; 2],
 }
 
-/// Computes all groups. Returns the facts the endgame rules need.
-pub(crate) fn compute(pos: &Position, p: &EvalParams, tally: &mut Tally) -> Facts {
+/// Computes all groups, then lets `extra` add its own terms to the tally
+/// (reading the maps). Returns the facts the endgame rules need.
+#[inline]
+pub(crate) fn compute_with<F: FnOnce(&Terms<'_>, &mut Tally)>(
+    pos: &Position,
+    p: &EvalParams,
+    tally: &mut Tally,
+    extra: F,
+) -> Facts {
     let k = p.know;
     let mut t = Terms {
         pos,
@@ -255,6 +265,7 @@ pub(crate) fn compute(pos: &Position, p: &EvalParams, tally: &mut Tally) -> Fact
     if k.tempo {
         tally.add(Group::Tempo, pos.side_to_move().index(), TEMPO);
     }
+    extra(&t, tally);
     Facts { phase: t.phase, passed: t.passed }
 }
 
@@ -811,4 +822,78 @@ impl Terms<'_> {
         let weight = popcount(self.pos.color_bb(us)) - 1;
         tally.add(Group::Space, ui, s(bonus * weight * weight / SPACE_DIVISOR, 0));
     }
+}
+
+/// Mobility value of one piece of type `pt` that reaches `n` squares, as
+/// `Terms::pieces` counts it at knowledge `k` (zero for a piece type `k`
+/// does not count). For evaluation extras that recount the mobility of a
+/// piece (`heavy`); the piece loop itself does not call it.
+pub(crate) fn mobility_value(k: &Knowledge, pt: PieceType, n: i32) -> Score {
+    let precise = k.mobility >= 3;
+    let n = n.max(0);
+    match pt {
+        PieceType::Knight if k.mobility >= 1 => {
+            if precise {
+                KNIGHT_MOB[n.min(8) as usize]
+            } else {
+                s(4, 4) * (n - 4)
+            }
+        }
+        PieceType::Bishop if k.mobility >= 1 => {
+            if precise {
+                BISHOP_MOB[n.min(13) as usize]
+            } else {
+                s(5, 5) * (n - 6)
+            }
+        }
+        PieceType::Rook if k.mobility >= 2 => {
+            if precise {
+                ROOK_MOB[n.min(14) as usize]
+            } else {
+                s(2, 4) * (n - 7)
+            }
+        }
+        PieceType::Queen if k.mobility >= 2 => {
+            if precise {
+                QUEEN_MOB[n.min(27) as usize]
+            } else {
+                s(1, 2) * (n - 13)
+            }
+        }
+        _ => Score::ZERO,
+    }
+}
+
+/// The shelter value `Terms::shelter_at` gives at the full shelter level
+/// (pawn storms included) for a king of colour `us` standing on `ksq`,
+/// computed from the position alone. For the plan features of the planner
+/// family (`plan`); the evaluation itself does not call it.
+pub(crate) fn shelter_value(pos: &Position, us: Color, ksq: Square) -> i32 {
+    let ui = us.index();
+    let them = us.flip();
+    let king_file = file_of(ksq) as usize;
+    let centre = king_file.clamp(1, 6);
+    let zone = FORWARD_RANKS[ui][ksq as usize] | RANKS[rank_of(ksq) as usize];
+    let ours = pos.pieces(us, PieceType::Pawn) & zone;
+    let theirs = pos.pieces(them, PieceType::Pawn) & zone;
+    let mut v = 0;
+    #[allow(clippy::needless_range_loop)]
+    for f in centre - 1..=centre + 1 {
+        let own_file = ours & FILES[f];
+        let r_own = if own_file != 0 { rel_rank(us, rearmost(us, own_file)) as usize } else { 0 };
+        v += SHELTER[r_own];
+        if r_own == 0 && f == king_file {
+            v += KING_FILE_OPEN;
+        }
+        let their_file = theirs & FILES[f];
+        if their_file != 0 {
+            let r_their = rel_rank(us, rearmost(us, their_file)) as usize;
+            let penalty = STORM[r_their];
+            v -= if r_own != 0 && r_their == r_own + 1 { penalty / 3 } else { penalty };
+        }
+    }
+    if king_file == 3 || king_file == 4 {
+        v = if v > 0 { v / 2 } else { v } - CENTRE_KING_COST;
+    }
+    v
 }

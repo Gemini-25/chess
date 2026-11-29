@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Milestone 2 ability sensitivity table (alpha-beta family).
+"""Ability sensitivity table of one family (milestone 2: alpha-beta; milestone 3: --family X).
 
 For each ability except diligence three matches are played with every other
 ability at 10: level 20 against level 1, level 10 against level 1 and level
@@ -14,8 +14,11 @@ is too small is reported as undecided.
     .venv/bin/python tools/m2_sensitivity.py --games 400 --jobs 3
     .venv/bin/python tools/m2_sensitivity.py --abilities calc,vision --games 400
 
+    .venv/bin/python tools/m2_sensitivity.py --family human --games 400   (reports/m3-sensitivity-human.md)
+
 Resumable: finished games are skipped, and an extended match keeps its
-earlier games. Writes reports/m2-sensitivity.md.
+earlier games. Writes reports/m2-sensitivity.md (alpha-beta) or
+reports/m3-sensitivity-<family>.md (data/m3/sensitivity.sqlite).
 """
 
 import os
@@ -134,7 +137,7 @@ def main(argv=None):
 
     all_games = [g for _, games in stats.values() for g in games]
     lines = measure.header_lines(
-        "마일스톤 2 알파베타 능력치 민감도 표",
+        measure.tool_title(ctx, "마일스톤 2 알파베타 능력치 민감도 표", "능력치 민감도 표"),
         ctx,
         len(all_games),
         extra=[

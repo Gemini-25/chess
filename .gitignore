@@ -3,4 +3,4 @@ target/
 __pycache__/
 *.sqlite*
 .DS_Store
-data/m2/*.jsonl
+data/m*/*.jsonl

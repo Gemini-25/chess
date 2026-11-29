@@ -19,7 +19,11 @@ as incomplete, never as passed.
     .venv/bin/python tools/m2_referee.py --games 200 --jobs 3
     .venv/bin/python tools/m2_referee.py --sources data/m2/sensitivity.sqlite,data/m2/band.sqlite
 
-Resumable. Writes reports/m2-referee.md.
+    .venv/bin/python tools/m2_referee.py --family knowledge --games 200 --skip-flips   (milestone 3: the
+        alpha-beta referee against the perfect player of another family; reports/m3-referee-knowledge.md)
+
+--family changes the perfect player only; the referee is always the
+alpha-beta referee profile. Resumable. Writes reports/m2-referee.md.
 """
 
 import glob
@@ -140,7 +144,7 @@ def flip_jobs(ctx, picked):
 
 def main(argv=None):
     parser = measure.parser_for(__doc__.splitlines()[0], default_games=200)
-    parser.add_argument("--sources", default=None, help="databases to sample adjudicated games from (default: data/m2/*.sqlite)")
+    parser.add_argument("--sources", default=None, help="databases to sample adjudicated games from (default: data/<milestone>/*.sqlite)")
     parser.add_argument("--resign-sample", type=int, default=500)
     parser.add_argument("--draw-sample", type=int, default=200)
     parser.add_argument("--max-games", type=int, default=measure.MAX_MATCH_GAMES, help="upper limit when the match is extended")
@@ -197,7 +201,7 @@ def main(argv=None):
         if args.sources:
             paths = [p.strip() for p in args.sources.split(",") if p.strip()]
         else:
-            paths = sorted(glob.glob(os.path.join(ctx.config.root, "data", "m2", "*.sqlite")))
+            paths = sorted(glob.glob(os.path.join(ctx.config.root, "data", ctx.milestone, "*.sqlite")))
         if ctx.db_path not in paths and os.path.exists(ctx.db_path):
             paths.append(ctx.db_path)
         adjudicated, duplicates, foreign = collect_adjudicated(
@@ -242,7 +246,7 @@ def main(argv=None):
 
     # -- report ------------------------------------------------------------------
     lines = measure.header_lines(
-        "마일스톤 2 심판 검증 리포트",
+        measure.tool_title(ctx, "마일스톤 2 심판 검증 리포트", "만점 선수 상대 심판 검증 리포트"),
         ctx,
         len(match_games) + len(flip_games),
         extra=[

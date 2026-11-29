@@ -1,0 +1,37 @@
+{
+  "name": "awakened2",
+  "family": "human",
+  "abilities": {
+    "calc": 10,
+    "vision": 10,
+    "focus": 10,
+    "mental": 10,
+    "opening": 10,
+    "endgame": 10,
+    "positional": 10,
+    "memory": 10,
+    "diligence": 10
+  },
+  "personality": {
+    "aggression": 200,
+    "materialism": 0,
+    "structure": -30,
+    "trade": 0,
+    "contempt": 0,
+    "budget_habit": 0
+  },
+  "talent": {
+    "stage": 2,
+    "pack_level": 2,
+    "flaw": "none",
+    "style_window_cp": 30
+  },
+  "base_personality": {
+    "aggression": 80,
+    "materialism": 0,
+    "structure": -30,
+    "trade": 0,
+    "contempt": 0,
+    "budget_habit": 0
+  }
+}

@@ -26,6 +26,11 @@
 //! ability at 20 except for its flaw, with a wider style window, and, from
 //! `talent.pack_level` 1 on, with the family pack (`search::pack`).
 //!
+//! The order of one move, book moves, the referee search, the personality
+//! choice and the game state are shared with the other families
+//! (`common::driver`, `common::book`, `common::style`, `common::game`);
+//! this module supplies the alpha-beta search of an ordinary move.
+//!
 //! State kept between the moves of one game (cleared by `new_game`): the
 //! transposition and history tables, the base budget of the game (the
 //! mover's remaining budget at the first clocked `go` after `ucinewgame`)
@@ -34,44 +39,98 @@
 //! or below the tilt threshold, or its remaining budget is below 20 % of
 //! the base budget of the game.
 
-pub mod noise;
 pub mod ordering;
 pub mod params;
 pub mod search;
-pub mod style;
-pub mod time;
-pub mod tt;
+
+// Moved to `common` (shared by every family); re-exported under the
+// Milestone 2 paths.
+pub use crate::family::common::budget as time;
+pub use crate::family::common::noise;
+pub use crate::family::common::style;
+pub use crate::family::common::tt;
 
 use crate::eval::EvalParams;
-use crate::family::{Family, Score, SearchMonitor, SearchRequest, SearchResult};
-use crate::limits::{ClockUnit, Deadline};
+use crate::family::common::driver::{self, CoreOutcome, FamilyCore, MoveContext};
+use crate::family::common::game::GameState;
+use crate::family::{Family, SearchMonitor, SearchRequest, SearchResult};
+use crate::limits::Deadline;
 use crate::profile::Profile;
 
 use noise::Noise;
-use params::{book_moves, SearchParams, BOOK_BUDGET_FACTOR, BUDGET_PRESSURE_DIVISOR};
-use search::{Outcome, SearchInput, Tables};
-use time::Budget;
+use params::SearchParams;
+use search::{SearchInput, Tables};
 
 pub const NAME: &str = "alphabeta";
 
-pub struct AlphaBeta {
+/// The alpha-beta part of a move (`common::driver` does the rest).
+pub struct AlphaBetaCore {
     tables: Tables,
-    /// Base budget of the current game: the mover's remaining nodes at the
-    /// first clocked `go` since `new_game`.
-    game_base: Option<i64>,
-    /// Own score (internal units) of the previous search of this game.
-    last_score: Option<i32>,
+}
+
+impl FamilyCore for AlphaBetaCore {
+    const NAME: &'static str = NAME;
+
+    fn clear(&mut self) {
+        self.tables.clear();
+    }
+
+    /// Book moves and referee searches use the player's own tables (sized
+    /// and cleared for them, cleared again after a book move).
+    fn book_tables(&mut self) -> &mut Tables {
+        &mut self.tables
+    }
+
+    fn play(&mut self, ctx: &MoveContext<'_>, monitor: &mut dyn SearchMonitor) -> CoreOutcome {
+        let e = ctx.e;
+        let pos = ctx.pos;
+        let params = SearchParams::from_setup(
+            &ctx.setup,
+            params::QuietLimit::for_vision(e.vision),
+            if e.vision >= 10 { 2 } else { 1 },
+        );
+        // The whole tree is judged by this player: its aggression weighs
+        // its own king terms and the opponent's differently.
+        let eval = EvalParams::new(e.positional, e.endgame, &e.personality, &e.eval_weights)
+            .for_player(pos.side_to_move());
+        let noise = Noise::new(
+            ctx.options.seed,
+            pos.side_to_move(),
+            params.eval_noise_cp,
+            params.root_noise_cp,
+        );
+        self.tables.fit(&params);
+        self.tables.age();
+        let input = SearchInput {
+            position: pos,
+            eval: &eval,
+            params,
+            noise,
+            budget: ctx.budget,
+            max_depth: ctx.limits.max_depth,
+            deadline: Deadline::from_limits(ctx.limits),
+            report: true,
+            style: true,
+            searchmoves: ctx.limits.searchmoves.clone(),
+        };
+        search::search(&input, &mut self.tables, monitor).into_core()
+    }
+}
+
+pub struct AlphaBeta {
+    core: AlphaBetaCore,
+    game: GameState,
 }
 
 impl AlphaBeta {
     pub fn new() -> AlphaBeta {
-        AlphaBeta { tables: Tables::new(), game_base: None, last_score: None }
+        AlphaBeta { core: AlphaBetaCore { tables: Tables::new() }, game: GameState::new() }
     }
 
     /// Base budget of the current game as inferred from the first clocked
     /// `go` (for tests and diagnostics).
     pub fn game_base(&self) -> Option<i64> {
-        self.game_base
+        self.game.game_base()
     }
 }
 
@@ -87,9 +146,7 @@ impl Family for AlphaBeta {
     }
 
     fn new_game(&mut self) {
-        self.tables.clear();
-        self.game_base = None;
-        self.last_score = None;
+        driver::new_game(&mut self.core, &mut self.game);
     }
 
     fn node_allowance(&self, profile: &Profile, remaining: i64, increment: i64) -> u64 {
@@ -101,152 +158,15 @@ impl Family for AlphaBeta {
         request: &SearchRequest<'_>,
         monitor: &mut dyn SearchMonitor,
     ) -> SearchResult {
-        let limits = request.limits;
-        let options = request.options;
-        let pos = request.position;
-        let e = request.profile.effective();
-
-        let clock_remaining = match limits.clock {
-            Some(c) if c.unit == ClockUnit::Nodes => Some(c.remaining),
-            _ => None,
-        };
-        if self.game_base.is_none() && !e.referee {
-            self.game_base = clock_remaining;
-        }
-
-        let legal = pos.legal_moves();
-        let mut extras = vec![("family".to_string(), NAME.to_string())];
-        if legal.is_empty() {
-            let score = if pos.in_check() {
-                Score::Mate(0)
-            } else {
-                Score::Cp(SearchParams::for_player(&e, options, false).draw_score)
-            };
-            return SearchResult { best_move: None, score, pv: Vec::new(), nodes: 0, depth: 0, extras };
-        }
-
-        let own_move_index = pos.history_len() / 2;
-        let book = !e.referee
-            && own_move_index < book_moves(e.opening)
-            && limits.node_limit != Some(0);
-
-        let outcome: Outcome;
-        if e.referee || book {
-            // Referee settings on empty tables. The node cap of the search
-            // sizes the tables, so nothing but the position, the cap and
-            // the pack level decides the answer.
-            let budget = if book {
-                Budget::fixed(BOOK_BUDGET_FACTOR.saturating_mul(options.base_budget))
-            } else {
-                match limits.node_limit {
-                    Some(n) => Budget::fixed(n),
-                    None => Budget::UNLIMITED,
-                }
-            };
-            let node_cap = (budget.hard != u64::MAX).then_some(budget.hard);
-            let params = SearchParams::for_referee(&e, options, node_cap);
-            let eval = EvalParams::full();
-            self.tables.fit(&params);
-            self.tables.clear();
-            let input = SearchInput {
-                position: pos,
-                eval: &eval,
-                params,
-                noise: Noise::SILENT,
-                budget,
-                max_depth: limits.max_depth,
-                deadline: Deadline::from_limits(limits),
-                report: !book,
-                // A book move is still the player's move: the personality
-                // chooses among the near-equal moves of the free search.
-                style: book,
-            };
-            outcome = search::search(&input, &mut self.tables, monitor);
-            if book {
-                // Nothing of the free search may leak into the player's own
-                // searches.
-                self.tables.clear();
-            }
-        } else {
-            let score_pressure = self.last_score.is_some_and(|s| s <= e.tilt_threshold_cp);
-            let budget_pressure = match (self.game_base, clock_remaining) {
-                (Some(base), Some(rem)) => rem.saturating_mul(BUDGET_PRESSURE_DIVISOR) < base,
-                _ => false,
-            };
-            let under_pressure = e.mental < 20 && (score_pressure || budget_pressure);
-            let params = SearchParams::for_player(&e, options, under_pressure);
-            // The whole tree is judged by this player: its aggression
-            // weighs its own king terms and the opponent's differently.
-            let eval = EvalParams::new(e.positional, e.endgame, &e.personality, &e.eval_weights)
-                .for_player(pos.side_to_move());
-            let noise = Noise::new(
-                options.seed,
-                pos.side_to_move(),
-                params.eval_noise_cp,
-                params.root_noise_cp,
-            );
-            self.tables.fit(&params);
-            self.tables.age();
-            let input = SearchInput {
-                position: pos,
-                eval: &eval,
-                params,
-                noise,
-                budget: Budget::plan(limits, legal.len() == 1),
-                max_depth: limits.max_depth,
-                deadline: Deadline::from_limits(limits),
-                report: true,
-                style: true,
-            };
-            outcome = search::search(&input, &mut self.tables, monitor);
-            if under_pressure {
-                let why = match (score_pressure, budget_pressure) {
-                    (true, true) => "score+budget",
-                    (true, false) => "score",
-                    _ => "budget",
-                };
-                extras.push(("tilt".to_string(), why.to_string()));
-            }
-        }
-        // The personality chooses among the near-equal root moves (never
-        // for the referee, whose searches run without candidates).
-        let choice = style::choose(pos, &e.personality, &outcome);
-        if !e.referee {
-            self.last_score = Some(choice.score);
-        }
-
-        extras.push(("stop".to_string(), outcome.stop.name().to_string()));
-        if let Some(note) = &choice.note {
-            extras.push(("style".to_string(), note.clone()));
-        }
-        let nodes = if book {
-            // One line, directly before the final info line:
-            // `info string book=1 realnodes=<n>`.
-            extras.push(("book".to_string(), format!("1 realnodes={}", outcome.nodes)));
-            0
-        } else {
-            extras.push(("qnodes".to_string(), outcome.qnodes.to_string()));
-            if outcome.style != search::StyleOutcome::Disabled {
-                extras.push(("stylenodes".to_string(), outcome.style_nodes.to_string()));
-            }
-            outcome.nodes
-        };
-        SearchResult {
-            best_move: Some(choice.best_move),
-            score: Score::from_internal(choice.score),
-            pv: choice.pv,
-            nodes,
-            depth: outcome.depth,
-            extras,
-        }
+        driver::play_move(&mut self.core, &mut self.game, request, monitor)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::family::{EngineOptions, SilentMonitor};
-    use crate::limits::{ClockInfo, Limits};
+    use crate::family::{EngineOptions, Score, SilentMonitor};
+    use crate::limits::{ClockInfo, ClockUnit, Limits};
     use crate::position::Position;
 
     /// A position 16 plies into a game (beyond every opening book).
@@ -282,19 +202,19 @@ mod tests {
         let ordinary = profile(r#""abilities": {"mental": 5}"#);
         for (last, expect) in [(-149, None), (-150, Some("score")), (-900, Some("score")), (0, None)] {
             let mut ab = AlphaBeta::new();
-            ab.last_score = Some(last);
+            ab.game.set_last_score(Some(last));
             assert_eq!(tilt(&run(&mut ab, &ordinary, &pos, &limits)), expect, "last score {last}");
         }
         // A mate against the player counts as a bad score.
         let mut ab = AlphaBeta::new();
-        ab.last_score = Some(-crate::family::MATE_SCORE + 6);
+        ab.game.set_last_score(Some(-crate::family::MATE_SCORE + 6));
         assert_eq!(tilt(&run(&mut ab, &ordinary, &pos, &limits)), Some("score"));
         // No earlier score, no pressure; mental 20 is never under pressure.
         let mut ab = AlphaBeta::new();
         assert_eq!(tilt(&run(&mut ab, &ordinary, &pos, &limits)), None);
         let strong = profile(r#""abilities": {"mental": 20}"#);
         let mut ab = AlphaBeta::new();
-        ab.last_score = Some(-500);
+        ab.game.set_last_score(Some(-500));
         assert_eq!(tilt(&run(&mut ab, &strong, &pos, &limits)), None);
     }
 
@@ -307,7 +227,7 @@ mod tests {
         let dormant = profile(r#""talent": {"stage": 0, "flaw": "glass_mental"}"#);
         for (last, expect) in [(-59, None), (-60, Some("score")), (-200, Some("score"))] {
             let mut ab = AlphaBeta::new();
-            ab.last_score = Some(last);
+            ab.game.set_last_score(Some(last));
             let result = run(&mut ab, &glass, &pos, &limits);
             assert_eq!(tilt(&result), expect, "last score {last}");
             assert_eq!(result.nodes, 300);
@@ -316,11 +236,11 @@ mod tests {
         // talent is an ordinary player with the ordinary threshold.
         for p in [&sound, &dormant] {
             let mut ab = AlphaBeta::new();
-            ab.last_score = Some(-100);
+            ab.game.set_last_score(Some(-100));
             assert_eq!(tilt(&run(&mut ab, p, &pos, &limits)), None);
         }
         let mut ab = AlphaBeta::new();
-        ab.last_score = Some(-150);
+        ab.game.set_last_score(Some(-150));
         assert_eq!(tilt(&run(&mut ab, &dormant, &pos, &limits)), Some("score"));
     }
 
@@ -345,9 +265,9 @@ mod tests {
         assert_eq!(tilt(&run(&mut ab, &p, &pos, &clocked(70_000))), None);
         assert_eq!(ab.game_base(), Some(50_000));
         assert_eq!(tilt(&run(&mut ab, &p, &pos, &clocked(10_000))), None);
-        ab.last_score = None;
+        ab.game.set_last_score(None);
         assert_eq!(tilt(&run(&mut ab, &p, &pos, &clocked(9_999))), Some("budget"));
-        ab.last_score = Some(-400);
+        ab.game.set_last_score(Some(-400));
         assert_eq!(tilt(&run(&mut ab, &p, &pos, &clocked(9_999))), Some("score+budget"));
         // A search without a clock neither sets nor uses the base.
         ab.new_game();
@@ -356,10 +276,10 @@ mod tests {
         assert_eq!(ab.game_base(), None);
         // The referee never keeps game state.
         let referee = profile(r#""referee": true"#);
-        let before = ab.last_score;
+        let before = ab.game.last_score();
         run(&mut ab, &referee, &pos, &clocked(123));
         assert_eq!(ab.game_base(), None);
-        assert_eq!(ab.last_score, before);
+        assert_eq!(ab.game.last_score(), before);
     }
 
     #[test]
@@ -373,6 +293,51 @@ mod tests {
         assert_eq!(ab.node_allowance(&spender, 900_000, 100), 60_100);
         assert_eq!(ab.node_allowance(&binge, 900_000, 100), 60_100);
         assert_eq!(ab.node_allowance(&referee, 900_000, 100), 30_100);
+    }
+
+    /// Every kind of move writes its lines in the shared vocabulary
+    /// (`common::report`): ordinary moves (with tilt and a personality
+    /// pick), book moves and referee searches of every pack level, which
+    /// carry no pack line.
+    #[test]
+    fn info_strings_follow_the_shared_vocabulary() {
+        use crate::family::common::report;
+        let pos = middlegame();
+        let mut kinds = std::collections::BTreeSet::new();
+        let players = [
+            r#""abilities": {"mental": 3}, "personality": {"aggression": 200, "trade": -150}"#,
+            r#""abilities": {"opening": 1}, "personality": {"aggression": -200, "materialism": 200}, "talent": {"style_window_cp": 50}"#,
+            r#""abilities": {"opening": 1}, "personality": {"aggression": 200, "structure": -200}, "talent": {"style_window_cp": 50}"#,
+            r#""talent": {"stage": 3, "pack_level": 3, "style_window_cp": 50}, "personality": {"structure": 200}"#,
+            r#""referee": true, "talent": {"pack_level": 3}"#,
+            r#""referee": true"#,
+        ];
+        for members in players {
+            let p = profile(members);
+            let italian = Position::from_fen(
+                "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 14",
+            )
+            .unwrap();
+            for (start, limits) in [
+                (Position::startpos(), Limits::nodes(3000)),
+                (pos.clone(), Limits::nodes(3000)),
+                (pos.clone(), Limits::nodes(0)),
+                (pos.clone(), Limits::depth(3)),
+                (italian.clone(), Limits::nodes(8000)),
+                (italian, Limits::nodes(20_000)),
+            ] {
+                let mut ab = AlphaBeta::new();
+                ab.game.set_last_score(Some(-400));
+                let r = run(&mut ab, &p, &start, &limits);
+                assert_eq!(report::check(&r.extras), Ok(()), "{members}: {:?}", r.extras);
+                for (k, v) in &r.extras {
+                    kinds.insert(if k == "style" { format!("style={}", v.split(' ').next().unwrap()) } else { k.clone() });
+                }
+            }
+        }
+        for k in ["family", "tilt", "stop", "style=pick", "style=best", "book", "qnodes", "stylenodes"] {
+            assert!(kinds.contains(k), "no {k} line in {kinds:?}");
+        }
     }
 
     #[test]

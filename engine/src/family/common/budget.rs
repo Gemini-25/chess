@@ -1,4 +1,5 @@
-//! Budget use of the alpha-beta family.
+//! Budget use, shared by every family (moved here from
+//! `alphabeta::time`, which re-exports it).
 //!
 //! Budgets belong to the match runner: it tells the engine what is left
 //! (`go wtime/btime/winc/binc` with `NodeClock=true`) and subtracts what the

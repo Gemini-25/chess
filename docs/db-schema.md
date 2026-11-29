@@ -7,7 +7,7 @@
 
 ## 기본 규칙
 
-- **파일 하나:** 실행 하나(측정 도구 하나, 나중에는 리그 하나)가 SQLite 파일 하나를 씁니다. 측정 도구의 기본 위치는 `data/m2/<도구 이름>.sqlite`이고, `*.sqlite*` 파일은 git에 올리지 않습니다.
+- **파일 하나:** 실행 하나(측정 도구 하나, 나중에는 리그 하나)가 SQLite 파일 하나를 씁니다. 측정 도구의 기본 위치는 `data/m2/<도구 이름>.sqlite`(알파베타 가문), 마일스톤 3 도구와 새 가문의 측정은 `data/m3/<도구 이름>.sqlite`이고, `*.sqlite*` 파일은 git에 올리지 않습니다.
 - **쓰는 곳은 한 군데:** 파일을 연 부모 프로세스만 씁니다. 경기를 두는 작업 프로세스들은 끝난 판의 기록을 부모에게 넘기고, 부모가 판 하나를 트랜잭션 하나로 저장합니다. 저장 방식은 WAL이라서 쓰는 중에도 다른 프로그램이 읽을 수 있습니다(`Store(path, readonly=True)`).
 - **판 단위 저장:** 판 하나의 `games`, `moves`, `events`, `errors` 행은 함께 들어가거나 함께 안 들어갑니다. 중간에 꺼도 반쯤 저장된 판은 없습니다.
 - **재개:** 같은 실행(`runs.name`) 안에서 `job_id`가 이미 있는 판은 다시 두지 않습니다. 판은 작업 내용(시드 포함)만으로 정해지므로, 끊겼다 이어도 끊지 않은 실행과 같은 기록이 됩니다.
@@ -153,7 +153,30 @@
 | `ref_cp`, `ref_mate`, `ref_depth`, `ref_nodes` | 둔 뒤 포지션의 심판 평가. 심판을 부르지 않은 수는 비어 있습니다 |
 | `ref_best`, `ref_pv` | 심판이 본 다음 수와 수순 |
 | `loss_cp` | 정확도 손실: 직전 포지션의 심판 값에서 둔 뒤의 값을 뺀 것(0 아래는 0, 평가값은 ±10폰으로 자름). 앞뒤 심판 값이 모두 있을 때만 들어갑니다 |
-| `extras` | 엔진이 `info string key=value`로 내보낸 값들(JSON) |
+| `extras` | 엔진이 `info string key=value`로 내보낸 값들(JSON). 키 목록은 아래 표 |
+
+### `extras`의 키
+
+실행기(`league/cec/uci.py`의 `parse_info_string`)는 한 수의 모든 `info string` 줄에서 `키=값` 토큰을 모아 사전 하나로 합쳐 그대로 저장합니다. 값은 모두 문자열입니다. 엔진은 키가 줄마다 겹치지 않게 냅니다(`docs/m3-families.md` 3.9절). 마일스톤 3에서 키가 늘었지만 저장 형식은 그대로이므로 스키마 버전은 2입니다.
+
+| 키 | 가문 | 언제 | 뜻 |
+| --- | --- | --- | --- |
+| `family` | 모두 | 항상 | 실제로 둔 가문 |
+| `tilt` | 모두 | 흔들린 수 | `score`, `budget`, `score+budget` |
+| `stop` | 모두 | 합법수가 있는 포지션 | 탐색을 멈춘 까닭 |
+| `style`, `window`, `candidates`, `depth`, `best`, `bestcp`, `reason` | 모두 | 심판이 아닌 탐색 | 근소한 후보 가운데 성향으로 고르기의 기록 |
+| `hsel`, `hroot` | `human` | 오프닝 지식 수와 심판이 아닐 때 | 평균 후보 수(×10), 루트 후보 수/합법수 |
+| `hcheck`, `hchecknodes`, `hfrom`, `hcheckdepth` | `human` | 팩 1단계 이상 | 검산 결과(`ok`, `demoted`), 쓴 노드, 바꾸기 전 수, 깊이 |
+| `evalnodes` | `knowledge` | 오프닝 지식 수와 심판이 아닐 때 | 평가 정렬에 쓴 노드 |
+| `playouts`, `treenodes`, `walknodes`, `treebytes`, `treefull` | `mcts` | 오프닝 지식 수와 심판이 아닐 때 | 플레이아웃 수와 트리의 크기 |
+| `verifynodes`, `rootverify` | `mcts` | 팩 1단계 이상 | 알파베타 검증에 쓴 노드 |
+| `plan`, `plantarget`, `planage`, `planchange`, `planfit` | `planner` | 심판이 아닌 모든 수(오프닝 지식 수 포함) | 지금 계획과 목표, 고른 뒤 지난 자기 수, 직전 수와 계획이 다르면 1, 둔 수가 계획에 맞으면 1 |
+| `plancheck`, `oppplan` | `planner` | 팩 1단계 이상, 오프닝 지식 수와 심판이 아닐 때 | 계획 검사 결과(`kept`, `overruled`), 읽은 상대 계획 |
+| `book`, `realnodes` | 모두 | 오프닝 지식 수 | `book=1`과 실제로 쓴 노드(`moves.book`, `moves.realnodes`에도 들어갑니다) |
+| `qnodes`, `stylenodes` | 모두 | 오프닝 지식 수가 아닐 때 | 정지 탐색 노드, 후보 탐색 노드 |
+
+- 계획 이름은 `kingside_attack`, `queenside_advance`, `central_break`, `weak_pawn`, `open_file`, `trade_down`, `outpost`, `consolidate`, `none`이고 화면 이름은 `league/cec/families.py`의 `PLAN_KO`에 있습니다. 목표는 `sq:<칸>`, `file:<a~h>`, `wing:k`, `wing:q`, `-` 가운데 하나입니다.
+- 계획 줄을 읽는 함수는 `families.plan_info(extras)`(정수로 바꿈)이고, 계획 유지 길이와 계획에 맞는 수의 비율은 `families.plan_statistics`가 셉니다(`tools/m3_plans.py`, `tools/m3_distinct.py`).
 
 ## events
 

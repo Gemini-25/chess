@@ -20,6 +20,7 @@ use crate::family::{
 use crate::limits::Deadline;
 use crate::movegen::{generate_legal, generate_noisy, MoveList, MAX_MOVES};
 use crate::position::Position;
+use crate::profile::Profile;
 use crate::types::{Color, Move, PieceType, Square};
 
 pub const NAME: &str = "baseline";
@@ -376,6 +377,16 @@ impl Family for Baseline {
 
     fn new_game(&mut self) {
         // The baseline keeps no tables between searches.
+    }
+
+    /// The Milestone 1 evaluator, whatever the profile says.
+    fn static_eval(&self, pos: &Position, _profile: &Profile) -> i32 {
+        evaluate(pos)
+    }
+
+    /// The Milestone 1 search ignores `go searchmoves`.
+    fn supports_searchmoves(&self) -> bool {
+        false
     }
 
     fn search(

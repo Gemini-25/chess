@@ -353,6 +353,38 @@ def fit_ratings(results, anchor=None, anchor_rating=0.0, prior_games=0.0, tolera
     return {"ratings": ratings, "se": se, "cov": cov, "players": players, "reference": reference, "free": free}
 
 
+def contrast_se(fit, weights):
+    """Standard error of sum(weights[p] * rating[p]) from a `fit_ratings`
+    result (None without a covariance). With weights that sum to 0 the
+    value does not depend on which player is the reference, e.g. a player
+    against the mean of all players (weights 1 - 1/n and -1/n)."""
+    cov = fit.get("cov")
+    if cov is None:
+        return None
+    index = {p: i for i, p in enumerate(fit["free"])}
+    items = [(index[p], w) for p, w in weights.items() if p in index and w]
+    variance = sum(wi * wj * cov[i][j] for i, wi in items for j, wj in items)
+    return math.sqrt(variance) if variance > 0.0 else None
+
+
+def against_mean_interval(fit, members, z=1.959963984540054):
+    """95% interval of the mean rating of `members` (relative to the mean
+    of all players, the scale of `fit_ratings` without an anchor):
+    (value, low, high), low and high None without a covariance."""
+    players = fit["players"]
+    members = [m for m in members if m in fit["ratings"]]
+    if not members:
+        return None, None, None
+    weights = {p: -1.0 / len(players) for p in players}
+    for m in members:
+        weights[m] += 1.0 / len(members)
+    value = sum(fit["ratings"][m] for m in members) / len(members)
+    se = contrast_se(fit, weights)
+    if se is None:
+        return value, None, None
+    return value, value - z * se, value + z * se
+
+
 def rating_difference(fit, a, b):
     """Rating of `a` minus `b` with its standard error from a `fit_ratings`
     result: (difference, se or None)."""

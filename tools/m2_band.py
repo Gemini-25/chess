@@ -110,7 +110,7 @@ def main(argv=None):
         return "범위 안" if ok else "범위 밖"
 
     lines = measure.header_lines(
-        "마일스톤 2 강도 대역 1차 리포트",
+        measure.tool_title(ctx, "마일스톤 2 강도 대역 1차 리포트", "강도 대역 리포트"),
         ctx,
         count,
         extra=[

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Milestone 2 stability run: self-play with randomly drawn profiles.
+"""Stability run: self-play with randomly drawn profiles (every family).
 
 Every game draws both profiles from the whole range (abilities, personality,
 awakening stage with flaw and pack level), a tournament multiplier and, in
@@ -16,6 +16,14 @@ what it is: a partial run that cannot pass the condition, however clean.
 The other half of the condition, 1,000 games against Stockfish through an
 external UCI tool, is `tools/m2_stockfish_external.py`.
 
+Milestone 3: `--family X` runs one family (reports/m3-stability-X.md, the
+per-family condition), `--families league` draws both sides' families from
+the league list as well (reports/m3-stability.md; these games show the
+families meeting each other and do not count towards 5,000 per family).
+
+    .venv/bin/python tools/m2_stability.py --family human --jobs 3
+    .venv/bin/python tools/m2_stability.py --families league --games 500 --jobs 3
+
 Resumable: finished games are skipped. Writes reports/m2-stability.md.
 """
 
@@ -26,7 +34,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "league"))
 
-from cec import elo, measure, profiles  # noqa: E402
+from cec import elo, families as families_mod, measure, profiles  # noqa: E402
 from cec.config import ConfigError  # noqa: E402
 from cec.seeds import DetRng, derive_seed  # noqa: E402
 
@@ -37,14 +45,16 @@ REQUIRED_GAMES = 5000
 REBUILD_GAMES = 500
 
 
-def build_jobs(ctx, games, talent_permille, referee_mode):
+def build_jobs(ctx, games, talent_permille, referee_mode, families=None):
+    """Jobs of the run. With `families` (a list) each side's family is drawn
+    from the list as well (milestone 3: mixed-family games)."""
     family = ctx.family_name()
     tournaments = ctx.config.tournament_names()
     jobs = []
     for index in range(games):
         rng = DetRng(derive_seed(ctx.run_seed, "stability-draw", index))
-        white = profiles.random_profile(rng, f"random-{index:05d}-w", family, talent_permille)
-        black = profiles.random_profile(rng, f"random-{index:05d}-b", family, talent_permille)
+        white = profiles.random_profile(rng, f"random-{index:05d}-w", family, talent_permille, families=families)
+        black = profiles.random_profile(rng, f"random-{index:05d}-b", family, talent_permille, families=families)
         opening = rng.choice(ctx.openings)
         tournament = rng.choice(tournaments)
         armageddon = rng.chance(100)
@@ -66,6 +76,8 @@ def build_jobs(ctx, games, talent_permille, referee_mode):
                     "black_stage": profiles.talent_stage(black),
                     "white_flaw": profiles.talent_flaw(white),
                     "black_flaw": profiles.talent_flaw(black),
+                    "white_family": white["family"],
+                    "black_family": black["family"],
                 },
             }
         )
@@ -81,11 +93,25 @@ def main(argv=None):
         action="store_true",
         help="also compare each move with the per-move allowance min(remaining, remaining/k + increment)",
     )
+    parser.add_argument(
+        "--families",
+        default=None,
+        help='draw each side\'s family as well, from this comma-separated list or "league"/"all" '
+        "(mixed runs do not count towards the per-family condition)",
+    )
     args = parser.parse_args(argv)
-    ctx = measure.Context(args, "stability")
-    jobs = build_jobs(ctx, args.games, args.talent_permille, args.referee)
+    if args.families and args.family:
+        raise ConfigError("give --family or --families, not both")
+    ctx = measure.Context(args, "stability", milestone="m3" if args.families else None)
+    mixed = families_mod.parse_families(args.families, ctx.config) if args.families else None
+    if mixed is not None and len(mixed) < 2:
+        # One family is the per-family condition, and its games are those of
+        # --family (drawing the family shifts every later draw).
+        raise ConfigError(f"--families {args.families!r} names one family; use --family {mixed[0] if mixed else '<name>'}")
+    jobs = build_jobs(ctx, args.games, args.talent_permille, args.referee, mixed)
     # One run per set of settings (see measure.Context.run_name).
-    run = ctx.run_name(RUN, args.referee, args.talent_permille)
+    extra = (args.referee, args.talent_permille) + ((",".join(mixed),) if mixed else ())
+    run = ctx.run_name(RUN, *extra)
     summary = ctx.run(jobs, run)
 
     with ctx.store() as store:
@@ -106,12 +132,15 @@ def main(argv=None):
         failures = store.failures(run_id)
 
     stage_counts = {0: 0, 1: 0, 2: 0, 3: 0}
+    family_counts = {}
     flaw_counts = {}
     tournaments = {}
     armageddon = 0
     for game in games:
         meta = json.loads(game["meta_json"] or "{}")
         for side in ("white", "black"):
+            name = meta.get(f"{side}_family") or ctx.family_name()
+            family_counts[name] = family_counts.get(name, 0) + 1
             stage = meta.get(f"{side}_stage", 0)
             stage_counts[stage] = stage_counts.get(stage, 0) + 1
             if stage:
@@ -134,7 +163,9 @@ def main(argv=None):
     )
     # The condition itself needs the full number of games at league budget.
     league_budget = ctx.base_budget == ctx.league_base_budget
-    full = len(games) >= REQUIRED_GAMES and league_budget
+    # A mixed-family run is not the per-family condition (5,000 games of one
+    # family); it only adds games where the families meet.
+    full = len(games) >= REQUIRED_GAMES and league_budget and not (mixed and len(mixed) > 1)
     passed = clean and full
     if not clean:
         verdict = "**실패.** "
@@ -146,18 +177,26 @@ def main(argv=None):
             reasons.append(f"완료 조건 {REQUIRED_GAMES:,}판 중 {len(games):,}판만 둠")
         if not league_budget:
             reasons.append("리그 예산이 아님")
+        if mixed and len(mixed) > 1:
+            reasons.append("가문을 섞은 실행은 가문당 5,000판 조건에 세지 않음")
         verdict = (
             "**부분 실행 (오류 없음, 완료 조건은 아직 미충족: " + ", ".join(reasons) + ").** "
         )
 
+    if mixed:
+        title = "마일스톤 3 안정성 리포트 (가문을 섞은 자체 대국)"
+        family_text = "판마다 양쪽 가문도 뽑음: " + ", ".join(mixed)
+    else:
+        title = measure.tool_title(ctx, "마일스톤 2 안정성 리포트", "안정성 리포트")
+        family_text = ctx.family_name()
     lines = measure.header_lines(
-        "마일스톤 2 안정성 리포트",
+        title,
         ctx,
         len(games),
         extra=[
             ("심판 방식", args.referee),
             ("각성 프로필 비율", f"{args.talent_permille / 10:.0f}%"),
-            ("가문", ctx.family_name()),
+            ("가문", family_text),
         ],
     )
     lines += [
@@ -211,6 +250,9 @@ def main(argv=None):
     if len(violations) > 20:
         lines.append(f"  - 그 밖에 {len(violations) - 20}건")
     lines += ["", "## 뽑힌 조건의 분포", ""]
+    if mixed:
+        lines += measure.markdown_table(["가문", "프로필 수"], sorted(family_counts.items()))
+        lines += [""]
     lines += measure.markdown_table(
         ["각성 차수", "프로필 수"], [(f"{stage}차" if stage else "보통", count) for stage, count in sorted(stage_counts.items())]
     )

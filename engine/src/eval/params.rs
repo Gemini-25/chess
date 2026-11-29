@@ -508,6 +508,22 @@ impl EvalParams {
         }
     }
 
+    /// The regular part of the evaluation of a knowledge-family player
+    /// (docs/m3-families.md 6.2): like `new`, but the knowledge is step
+    /// `min(20, ladder_step(positional) + heavy::KN_LADDER_SHIFT)` of the
+    /// ladder. The extra terms of that family are `heavy::HeavyKnowledge`
+    /// (`evaluate_with`).
+    pub fn knowledge_player(
+        positional: u8,
+        endgame: u8,
+        personality: &Personality,
+        group_permille: &GroupWeights,
+    ) -> EvalParams {
+        let p = EvalParams::new(positional, endgame, personality, group_permille);
+        let step = (ladder_step(p.positional) + super::heavy::KN_LADDER_SHIFT).min(20);
+        p.with_knowledge(Knowledge::for_level(step))
+    }
+
     /// The standard player: positional sense 10, endgame knowledge 10,
     /// neutral personality and weights.
     pub fn standard() -> EvalParams {

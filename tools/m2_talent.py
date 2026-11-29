@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Milestone 2 talent verification (alpha-beta family).
+"""Talent verification of one family (milestone 2: alpha-beta; milestone 3: --family X).
 
 Ladder mode (default) measures how far each awakened profile stands above
 the perfect player (all abilities 20). The rungs of the ladder are versions
@@ -80,8 +80,15 @@ with either ladder:
 
     .venv/bin/python tools/m2_talent.py --calibrate 2 --games 200 --jobs 3
 
+    .venv/bin/python tools/m2_talent.py --family mcts --games 400        (reports/m3-talent-mcts.md)
+    .venv/bin/python tools/m2_talent.py --family mcts --calibrate 3 --rung-max 32
+
 Resumable. Writes reports/m2-talent.md (reports/m2-talent-calibration.md in
-calibration mode).
+calibration mode, reports/m2-talent-limit.md for --limit alone) for
+alpha-beta, reports/m3-talent[-calibration|-limit]-<family>.md for the
+families of milestone 3. The talent multipliers are read from
+[talent.budget_mult.<family>] and the pack strengths from
+[talent.pack_level] of the configuration.
 """
 
 import math
@@ -459,13 +466,16 @@ def limit_conclusion(entry, openings, max_games, floor=LIMIT_FLOOR):
     return head + judged + f" {floor:.0f}에 못 미칩니다. 명세대로 먼저 가문 팩을 고쳐야 합니다.", False
 
 
-def completion_gaps(games, base_budget, league_budget, flaws, wide):
+def completion_gaps(games, base_budget, league_budget, flaws, wide, flat=()):
     """Korean reasons why a stage measurement does not meet the spec's
     completion conditions (empty when it does): ladder steps <= 200 Elo,
-    >= 400 games per rung, the league budget, the three real flaws."""
+    every step going up, >= 400 games per rung, the league budget, the three
+    real flaws."""
     reasons = []
     if wide:
         reasons.append(f"사다리 칸 {MAX_STEP_ELO:.0f} Elo 초과")
+    if flat:
+        reasons.append("사다리 칸이 오르지 않음")
     if games < REQUIRED_GAMES:
         reasons.append(f"칸마다 {REQUIRED_GAMES}판 미만({games}판)")
     if base_budget != league_budget:
@@ -473,6 +483,15 @@ def completion_gaps(games, base_budget, league_budget, flaws, wide):
     if set(flaws) != set(profiles.REAL_FLAWS):
         reasons.append("약점 세 가지의 평균이 아님")
     return reasons
+
+
+def default_ladder(family):
+    """The ladder of a family when --ladder is not given. The pack rungs
+    climb for alpha-beta (about +90/+170/+140 Elo per step); for the
+    families of milestone 3 some pack steps measured flat or negative
+    (reports/m3-verification.md), so they use the budget ladder until their
+    pack steps are measured."""
+    return "pack" if measure.milestone_of(family) == "m2" else "budget"
 
 
 def parse_stages(text):
@@ -508,10 +527,17 @@ class Target:
             mult_permille = None
         self.mult_permille = mult_permille
         self.effective_permille = mult_permille if mult_permille is not None else configured
-        # The multiplier is part of the label (and so of every job id): a
-        # match played with another multiplier is another match.
-        self.label = f"s{stage}-{flaw}-m{self.effective_permille}"
-        talent = profiles.talent_block(stage, pack, flaw, ctx.config.style_window_cp(stage))
+        # The pack strength comes from the configuration unless given
+        # ([talent.pack_level], spec "배율 맞추기").
+        configured_pack = ctx.config.pack_level(ctx.family_name(), stage)
+        self.pack = configured_pack if pack is None else int(pack)
+        # The multiplier (and a pack strength other than the stage's own) is
+        # part of the label (and so of every job id): a match played with
+        # another multiplier or pack is another match.
+        self.label = f"s{stage}-{flaw}-m{self.effective_permille}" + (
+            "" if self.pack == profiles.default_pack_level(stage) else f"-p{self.pack}"
+        )
+        talent = profiles.talent_block(stage, self.pack, flaw, ctx.config.style_window_cp(stage))
         axis, sign = signature
         personality = {axis: 100 * sign} if axis else None
         born = profiles.make_profile(
@@ -781,6 +807,25 @@ def wide_steps(outcome, upto=None):
     return [(low, high, diff) for low, high, diff, _, _ in chain_steps(outcome, upto) if diff is not None and diff > MAX_STEP_ELO]
 
 
+def flat_steps(outcome, upto=None):
+    """Chain links whose upper rung did not come out stronger (fitted step
+    <= 0). The ladder logic (probe stop, bracketing rungs) assumes every
+    rung is stronger than the one below; a family whose pack steps do not
+    add strength breaks that, and the pack ladder does not suit it."""
+    return [(low, high, diff) for low, high, diff, _, _ in chain_steps(outcome, upto) if diff is not None and diff <= 0]
+
+
+def flat_step_hint(steps, context="stage"):
+    """Korean advice for ladder steps that do not go up."""
+    if not steps:
+        return ""
+    names = ", ".join(f"{rung_label(a)} → {rung_label(b)} ({elo_gap:+.0f} Elo)" for a, b, elo_gap in steps)
+    text = f"위 칸이 아래 칸보다 강하지 않은 곳이 있습니다: {names}. 사다리는 칸마다 강해진다고 가정하므로 이 측정은 믿을 수 없습니다."
+    if context == "stage":
+        text += " 이 가문은 예산 배율만 쓰는 사다리(`--ladder budget`)로 다시 잽니다."
+    return text
+
+
 def ladder_lines(outcome, context="stage"):
     rows = []
     for low, high, diff, se, direct in chain_steps(outcome):
@@ -799,6 +844,9 @@ def ladder_lines(outcome, context="stage"):
     wide = wide_steps(outcome)
     if wide:
         lines += ["", wide_step_hint(wide, context)]
+    flat = flat_steps(outcome)
+    if flat:
+        lines += ["", flat_step_hint(flat, context)]
     return lines
 
 
@@ -854,6 +902,7 @@ def ladder_part(ctx, args, rungs, stages):
     """The stage ladder measurement: header rows, report body, games, exit code."""
     flaws = [f.strip() for f in args.flaws.split(",") if f.strip()]
     overrides = {2: args.mult2, 3: args.mult3}
+    packs = {2: args.pack2, 3: args.pack3}
     targets = []
     for stage in stages:
         mult = overrides.get(stage)
@@ -865,6 +914,7 @@ def ladder_part(ctx, args, rungs, stages):
                     ctx,
                     stage,
                     flaw,
+                    pack=packs.get(stage),
                     mult_permille=None if mult is None else int(round(mult * 1000)),
                     signature=signature_of(args),
                 )
@@ -923,7 +973,12 @@ def ladder_part(ctx, args, rungs, stages):
         # stage's targets actually stand on.
         top = max(rungs.index(r) for t in group for r in outcome["chosen"][t.label])
         gaps = completion_gaps(
-            games, ctx.base_budget, ctx.league_base_budget, flaws, wide_steps(outcome, rungs[: top + 1])
+            games,
+            ctx.base_budget,
+            ctx.league_base_budget,
+            flaws,
+            wide_steps(outcome, rungs[: top + 1]),
+            flat_steps(outcome, rungs[: top + 1]),
         )
         verdicts.append(ok and not gaps)
         if mean is None:
@@ -1111,7 +1166,10 @@ def run_measurement(ctx, args, rungs, stages):
     for part in parts:
         for game in part["games"]:
             games[game["id"]] = game
-    title = "마일스톤 2 알파베타 재능 검증 리포트" if stages else "마일스톤 2 알파베타 한계 측정 리포트"
+    if stages:
+        title = measure.tool_title(ctx, "마일스톤 2 알파베타 재능 검증 리포트", "재능 검증 리포트")
+    else:
+        title = measure.tool_title(ctx, "마일스톤 2 알파베타 한계 측정 리포트", "한계 측정 리포트")
     extra = [("가문", ctx.family_name())] if not stages else []
     for part in parts:
         extra += part["extra"]
@@ -1145,7 +1203,10 @@ def run_calibration(ctx, args, rungs):
     tried = set()
     for _ in range(args.max_iter):
         tried.add(current)
-        targets = [Target(ctx, stage, flaw, mult_permille=current, signature=signature_of(args)) for flaw in flaws]
+        pack = {2: args.pack2, 3: args.pack3}.get(stage)
+        targets = [
+            Target(ctx, stage, flaw, pack=pack, mult_permille=current, signature=signature_of(args)) for flaw in flaws
+        ]
         outcome = measure_targets(ctx, targets, rungs, args.games, args.probe, args.probe_stop)
         for game in outcome["games"]:
             all_games[game["id"]] = game
@@ -1185,7 +1246,11 @@ def run_calibration(ctx, args, rungs):
 
     games = list(all_games.values())
     lines = measure.header_lines(
-        f"마일스톤 2 알파베타 재능 예산 배율 맞추기 ({STAGE_KO[stage]} 각성)",
+        measure.tool_title(
+            ctx,
+            f"마일스톤 2 알파베타 재능 예산 배율 맞추기 ({STAGE_KO[stage]} 각성)",
+            f"재능 예산 배율 맞추기 ({STAGE_KO[stage]} 각성)",
+        ),
         ctx,
         len(games),
         extra=[
@@ -1266,9 +1331,10 @@ def main(argv=None):
     parser.add_argument(
         "--ladder",
         choices=LADDERS,
-        default="pack",
-        help="pack: perfect player with family pack 0..3, then pack 3 with larger budgets (default); "
-        "budget: perfect player with budget multipliers only",
+        default=None,
+        help="pack: perfect player with family pack 0..3, then pack 3 with larger budgets; "
+        "budget: perfect player with budget multipliers only (default: pack for alpha-beta and baseline, "
+        "budget for the families of milestone 3, whose pack steps are not shown to add strength yet)",
     )
     parser.add_argument("--rung-step", type=float, default=2.0, help="budget factor between budget rungs")
     parser.add_argument(
@@ -1282,6 +1348,10 @@ def main(argv=None):
         action="store_true",
         help="limit measurement: extend the pack-3 chain until pack 3 is shown >= 600 Elo above the perfect player, up to x32",
     )
+    parser.add_argument("--pack2", type=int, default=None, choices=(0, 1, 2, 3),
+                        help="family pack strength of stage 2 (default: configuration [talent.pack_level])")
+    parser.add_argument("--pack3", type=int, default=None, choices=(0, 1, 2, 3),
+                        help="family pack strength of stage 3 (default: configuration [talent.pack_level])")
     parser.add_argument("--mult2", type=float, default=None, help="talent budget multiplier of stage 2 (default: configuration)")
     parser.add_argument("--mult3", type=float, default=None, help="talent budget multiplier of stage 3 (default: configuration)")
     parser.add_argument("--calibrate", type=int, default=None, metavar="STAGE", help="search the multiplier of this stage")
@@ -1293,6 +1363,10 @@ def main(argv=None):
     parser.add_argument("--slope", type=float, default=150.0, help="assumed Elo per budget doubling for the first step")
     parser.add_argument("--stop-within", type=float, default=20.0, help="stop when this close to the target")
     args = parser.parse_args(argv)
+    if args.family is not None:
+        args.family = args.family.strip() or None
+    if args.ladder is None:
+        args.ladder = default_ladder(args.family)
     if args.calibrate and args.limit:
         raise ConfigError("--limit cannot be combined with --calibrate")
     stages = [] if args.calibrate else parse_stages(args.stages)
@@ -1316,8 +1390,9 @@ def main(argv=None):
         tool = "talent"
     if args.db is None:
         # All modes share one database, so calibration and the limit
-        # measurement reuse ladder games.
-        args.db = os.path.join(ROOT, "data", "m2", "talent.sqlite")
+        # measurement reuse ladder games (runs carry the family in their
+        # name, so families do not mix).
+        args.db = os.path.join(ROOT, "data", measure.milestone_of(args.family), "talent.sqlite")
     ctx = measure.Context(args, tool)
     rungs = None
     top_stage = args.calibrate or (max(stages) if stages else None)

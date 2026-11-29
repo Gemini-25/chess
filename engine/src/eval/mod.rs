@@ -31,17 +31,28 @@
 //!    value by an exact result;
 //! 5. the result is clamped to `EVAL_LIMIT` and turned to the side to move.
 //!
+//! A family may add terms of its own without touching any of this:
+//! `evaluate_with(pos, params, extra)` calls `EvalExtra::add_terms` right
+//! after step 1 (reading the maps of `Terms`) and `EvalExtra::adjust` after
+//! step 4. `evaluate` is `evaluate_with` with `NoExtra`.
+//!
 //! Every step is odd-symmetric, so a colour-flipped position evaluates to
 //! exactly the same number for the side to move (with the player's colour
 //! flipped as well, when one was fixed).
+//!
+//! The knowledge family adds twelve heavy terms this way (`heavy`, with
+//! `EvalParams::knowledge_player` for its regular part), and the planner
+//! family its plan term (`plan`, through `EvalExtra::adjust`).
 //!
 //! `style_affinity` rates how well a root move fits a personality and `see`
 //! is the static exchange evaluation it is built on.
 
 pub mod endgame;
+pub mod heavy;
 pub mod kpk;
 pub mod masks;
 pub mod params;
+pub mod plan;
 pub mod psqt;
 pub mod score;
 pub mod see;
@@ -53,12 +64,37 @@ use crate::position::Position;
 use crate::types::Color;
 
 pub use endgame::{Outcome as EndgameOutcome, Rule, ALL_RULES, GRASP_FULL, NUM_RULES};
+pub use heavy::{HeavyKnowledge, HeavyTerm};
 pub use params::{EvalParams, Group, GroupWeights, Knowledge, Personality, NUM_GROUPS};
+pub use plan::{PlanEval, PlanId, Target as PlanTarget};
 pub use score::Score;
 pub use see::see;
 pub use simple::{EVAL_LIMIT, PIECE_VALUE};
 pub use style::{style_affinity, style_features, StyleFeatures};
-pub use terms::{Tally, MAX_PHASE};
+pub use terms::{Tally, Terms, MAX_PHASE};
+
+/// Terms a family adds to the evaluation, as a type: `evaluate_with` is
+/// compiled once per extra, so the plain evaluation (`NoExtra`, every
+/// default) is exactly the Milestone 2 code.
+pub trait EvalExtra {
+    /// Called right after the regular terms are in the tally (before the
+    /// group weights). Reads the maps of `terms` and adds to `tally`.
+    #[inline(always)]
+    fn add_terms(&self, _pos: &Position, _terms: &Terms<'_>, _tally: &mut Tally) {}
+
+    /// Adjusts the value after the endgame rules and before the clamp to
+    /// `EVAL_LIMIT` (White's point of view).
+    #[inline(always)]
+    fn adjust(&self, _pos: &Position, white: i32) -> i32 {
+        white
+    }
+}
+
+/// No extra terms: the evaluation of the alpha-beta family.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoExtra;
+
+impl EvalExtra for NoExtra {}
 
 /// Weighted White-minus-Black value of one group. When both colours carry
 /// the same weight (always, except for the two king groups of a player with
@@ -97,12 +133,18 @@ fn blend(v: Score, phase: i32, grasp: i32) -> i32 {
 /// Static evaluation of `pos` in centipawns from the side to move's point
 /// of view. A pure function of the position (including the fifty-move
 /// counter and the castling rights) and the parameters.
+#[inline]
 pub fn evaluate(pos: &Position, params: &EvalParams) -> i32 {
+    evaluate_with(pos, params, &NoExtra)
+}
+
+/// `evaluate` with the extra terms of `extra` (see `EvalExtra`).
+pub fn evaluate_with<X: EvalExtra>(pos: &Position, params: &EvalParams, extra: &X) -> i32 {
     let mut tally = Tally::ZERO;
-    let facts = terms::compute(pos, params, &mut tally);
+    let facts = terms::compute_with(pos, params, &mut tally, |t, tally| extra.add_terms(pos, t, tally));
     let base = blend(weighted_sum(&tally, params, pos.side_to_move()), facts.phase, params.grasp);
     let outcome = endgame::apply(pos, params.rules, &facts, base);
-    let white = outcome.value.clamp(-EVAL_LIMIT, EVAL_LIMIT);
+    let white = extra.adjust(pos, outcome.value).clamp(-EVAL_LIMIT, EVAL_LIMIT);
     match pos.side_to_move() {
         Color::White => white,
         Color::Black => -white,
@@ -150,13 +192,19 @@ pub struct EvalTrace {
 
 /// The same computation as `evaluate`, with every intermediate result.
 pub fn eval_trace(pos: &Position, params: &EvalParams) -> EvalTrace {
+    trace_with(pos, params, &NoExtra)
+}
+
+/// `eval_trace` with the extra terms of `extra`: they are part of the
+/// group values, and `white` is the adjusted value.
+pub fn trace_with<X: EvalExtra>(pos: &Position, params: &EvalParams, extra: &X) -> EvalTrace {
     let mut tally = Tally::ZERO;
-    let facts = terms::compute(pos, params, &mut tally);
+    let facts = terms::compute_with(pos, params, &mut tally, |t, tally| extra.add_terms(pos, t, tally));
     let total = weighted_sum(&tally, params, pos.side_to_move());
     let (white_weights, black_weights) = params.side_weights(pos.side_to_move());
     let base = blend(total, facts.phase, params.grasp);
     let outcome = endgame::apply(pos, params.rules, &facts, base);
-    let white = outcome.value.clamp(-EVAL_LIMIT, EVAL_LIMIT);
+    let white = extra.adjust(pos, outcome.value).clamp(-EVAL_LIMIT, EVAL_LIMIT);
     let side_to_move = match pos.side_to_move() {
         Color::White => white,
         Color::Black => -white,

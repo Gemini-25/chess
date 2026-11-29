@@ -28,6 +28,12 @@ class ConfigError(Exception):
     """The configuration, a profile or a job is unusable."""
 
 
+EXCHANGE_MIN_PERMILLE = 250
+EXCHANGE_MAX_PERMILLE = 4000
+TALENT_MIN_PERMILLE = 1000
+TALENT_MAX_PERMILLE = 32000
+
+
 def to_permille(value):
     """Converts a decimal multiplier (1.0, 0.75, 4) to integer permille."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -133,6 +139,29 @@ class Config:
             raise ConfigError(f"referee.mode must be one of {REFEREE_MODES}")
         for level in range(1, 21):
             self.calc_permille(level)
+        # Spec ranges: exchange rates 0.25..4 ("가문별 예산 환율"; a family
+        # beyond 4 needs another search, not a larger rate), talent budget
+        # multipliers 1..32 ("상한 32배"; below 1 the pack strength is
+        # lowered instead), pack strengths 0..3.
+        for name, permille in self.exchange_rates().items():
+            if not EXCHANGE_MIN_PERMILLE <= permille <= EXCHANGE_MAX_PERMILLE:
+                raise ConfigError(
+                    f"budget.exchange_rate.{name} = {permille / 1000:g} is outside "
+                    f"{EXCHANGE_MIN_PERMILLE / 1000:g}..{EXCHANGE_MAX_PERMILLE / 1000:g}"
+                )
+        talent = self.data.get("talent", {})
+        for family, row in (talent.get("budget_mult") or {}).items():
+            for key, value in (row or {}).items():
+                permille = to_permille(value)
+                if not TALENT_MIN_PERMILLE <= permille <= TALENT_MAX_PERMILLE:
+                    raise ConfigError(
+                        f"talent.budget_mult.{family}.{key} = {value} is outside "
+                        f"{TALENT_MIN_PERMILLE / 1000:g}..{TALENT_MAX_PERMILLE / 1000:g}"
+                    )
+        for family, row in (talent.get("pack_level") or {}).items():
+            for key, value in (row or {}).items():
+                if key not in ("stage2", "stage3") or isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 3:
+                    raise ConfigError(f"talent.pack_level.{family}.{key} = {value!r}: stage2/stage3 take 0..3")
 
     # -- paths -------------------------------------------------------------
 
@@ -200,6 +229,23 @@ class Config:
         rates = self.data["budget"].get("exchange_rate", {})
         return {name: to_permille(value) for name, value in sorted(rates.items())}
 
+    def known_families(self):
+        """Family names the configuration has an exchange rate for."""
+        rates = self.data["budget"].get("exchange_rate", {})
+        return sorted(name for name in rates if name != "default")
+
+    @property
+    def league_families(self):
+        """The families of the league in display order ([families] league)."""
+        names = self.data.get("families", {}).get("league")
+        if not names:
+            names = ["alphabeta", "human", "knowledge", "mcts", "planner"]
+        if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
+            raise ConfigError("families.league must be a list of family names")
+        if len(set(names)) != len(names):
+            raise ConfigError("families.league names a family twice")
+        return list(names)
+
     def calc_permille(self, level):
         """Budget multiplier of a calc ability level (1..20) in permille."""
         if self._calc_table is None:
@@ -248,6 +294,18 @@ class Config:
         row = table.get(family) or table.get("default") or {}
         fallback = {1: 1.0, 2: 1.0, 3: 2.0}[stage]
         return to_permille(row.get(f"stage{stage}", fallback))
+
+    def pack_level(self, family, stage):
+        """Family pack strength of an awakening stage (spec "배율 맞추기":
+        a family that would need a multiplier below 1 lowers the pack
+        strength instead; the confirmed values live here). Stage 2 and 3
+        default to pack levels 2 and 3, the other stages have no pack."""
+        stage = max(0, min(3, int(stage)))
+        if stage < 2:
+            return 0
+        table = self.data.get("talent", {}).get("pack_level", {})
+        row = table.get(family) or table.get("default") or {}
+        return int(row.get(f"stage{stage}", stage))
 
     def style_window_cp(self, stage):
         windows = self.data.get("talent", {}).get("style_window_cp", [20, 25, 30, 35])

@@ -104,7 +104,7 @@ def main(argv=None):
         slopes.append((b1, b2, (e2 - e1) / (math.log2(b2) - math.log2(b1))))
 
     lines = measure.header_lines(
-        "마일스톤 2 기준 예산 B 1차 측정 리포트",
+        measure.tool_title(ctx, "마일스톤 2 기준 예산 B 1차 측정 리포트", "기준 예산 B 측정 리포트"),
         ctx,
         len(all_games),
         extra=[

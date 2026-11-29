@@ -2,7 +2,8 @@
 
 지금 저장소로 할 수 있는 일을 가장 적은 단계로 하는 방법입니다. 화면으로 보는 방법을 먼저 적고, 콘솔 명령은 뒤에 적었습니다.
 
-- 기준: 2026-11-29. 엔진 실행 파일 SHA-256 `53da1f63…`, 오프닝 모음 `data/openings-provisional.json`(871개). 모음이 바뀌면 데모 결과와 측정 시간이 조금 달라집니다.
+- 기준: 2026-11-29. 엔진 실행 파일 SHA-256 `1aba7068…`(리눅스 빌드, 마일스톤 3 병합 뒤), 오프닝 모음 `data/openings-provisional.json`(871개). 모음이 바뀌면 데모 결과와 측정 시간이 조금 달라집니다.
+- 마일스톤 3 병합 전 실행 파일(`53da1f63…`)로 확인한 내용도 그대로 맞습니다. 두 실행 파일은 알파베타·기본 가문·심판의 출력이 한 줄도 다르지 않습니다(README v0.3.0). 다만 예전 실행 파일로 시작한 측정 실행은 빌드가 바뀌어 이어지지 않습니다(11절).
 - 확인한 환경: 리눅스 4코어(다른 측정이 함께 돌던 장비), Python 3.13.18과 3.11.18, rustc 1.97.0.
 - "확인함"이라고 적은 것은 이 환경에서 실제로 돌려 본 것입니다. 윈도우용 `.cmd`·`.ps1` 은 GitHub Actions의 윈도우 장비에서 CI로 돌려 보았습니다(9절). 사람이 쓰는 윈도우 PC(더블클릭, 브라우저)와 macOS에서는 돌려 보지 못했습니다(12절).
 
@@ -48,6 +49,7 @@
 | 체스 GUI에서 프로필과 두기 | GUI에 `cec-engine` 등록 | 6 |
 | 원하는 대진을 콘솔에서 두기 | `scripts/cec.sh play`, `batch`, `pgn` | 7 |
 | 마일스톤 2 정식 측정 | `scripts/m2-measure.sh` | 8 |
+| 마일스톤 3 측정 (새 가문) | README의 "마일스톤 3 측정 도구" 절, 순서는 `reports/m3-verification.md` 7절. 사용자 결정이 먼저라 아직 한 번에 돌리는 스크립트는 없습니다 | - |
 | 테스트와 검사 | `scripts/check.sh` | 9 |
 
 ## 2. 준비물
@@ -218,7 +220,7 @@ python3 -m sqlite3 data/demo/demo.sqlite "SELECT CASE WHEN m.side = 'w' THEN g.w
 | `DrawScore` | 0 | 아마겟돈용입니다 |
 | `Seed` | 아무 수 | 집중력·멘탈 잡음의 원천입니다. 같은 시드와 같은 노드 한도면 같은 수를 둡니다 |
 
-선수: `profiles/test/` 의 standard(능력치 모두 10), all5, all15, perfect(모두 20), attacker(공격성 +2), materialist(물질 집착 +2), awakened2, awakened3(각성 선수), referee(심판). 프로필 형식은 `docs/engine-interface.md` 4절에 있습니다.
+선수: `profiles/test/` 의 standard(능력치 모두 10), all5, all15, perfect(모두 20), attacker(공격성 +2), materialist(물질 집착 +2), awakened2, awakened3(각성 선수), referee(심판). 새 가문의 같은 선수들은 `profiles/m3/<가문>/` 에 있습니다. 탐색 방식은 프로필의 `family`(alphabeta, human, knowledge, mcts, planner)가 정합니다. 프로필 형식은 `docs/engine-interface.md` 4절에 있습니다.
 
 프로필 경로는 영문, 숫자, 공백으로만 된 경로가 안전합니다. 엔진은 경로를 UTF-8로 읽으므로, GUI가 한글 경로를 다른 문자 코드로 보내면 파일을 읽지 못합니다. 이때 엔진은 멈추지 않고 `baseline` 으로 둡니다. GUI의 엔진 출력 창에 `info string profile error: cannot read ...` 나 `info string family=baseline` 이 보이면 다른 경로나 인라인 JSON을 씁니다.
 
@@ -403,15 +405,18 @@ scripts/check.sh --full --keep-going   # 실패해도 끝까지
 
 | 단계 | 명령 | 모드 | 여기서 걸린 시간 |
 |---|---|---|---|
-| `cargo-test` | `cargo test --release` (engine/) | 빠름, 전체 | 2분~2분 35초(테스트 처음 빌드), 44~49초(다시). 299개 |
+| `cargo-test` | `cargo test --release` (engine/) | 빠름, 전체 | 마일스톤 3 병합 뒤 546개(무시 10개). `-j 2` 로 처음 빌드 포함 약 3분 반 |
 | `clippy` | `cargo clippy --release --all-targets -- -D warnings` (설치돼 있을 때만) | 빠름, 전체 | 3~4초, 다시 1초 미만. 경고 0건 |
-| `runner-tests` | `python -m unittest discover -s tests` (league/) | 빠름, 전체 | 29~34초, 274개 |
+| `runner-tests` | `python -m unittest discover -s tests` (league/) | 빠름, 전체 | 35~40초, 318개 |
+| `mcts-tables` | `tools/gen_mcts_tables.py --check` (MCTS 점수 눈금 표가 엔진 소스와 같은지) | 빠름, 전체 | 1초 미만 |
 | `perft-report` | `tools/perft_report.py --out <로그 폴더>/m1-perft.md` | 전체 | 3~4초, 32개 모두 일치 |
 | `rules-cases` | `tools/rules_cases.py` | 전체 | 38초, 78,809개 |
 | `uci-conformance` | `tools/uci_conformance.py` | 전체 | 105~107초, 약 36,100개 |
 | `difftest` | `tools/difftest.py --games 3000` | 전체 | 207~241초(`--jobs 2`), 불일치 0건 |
 | `engine-checks` | `tools/m2_engine_checks.py` | 전체 | 132~155초, 678,281개 |
-| `runner-checks` | `tools/m2_runner_checks.py` | 전체 | `determinism` 구역을 뺀 나머지 477~481초, 247개(윈도우에서 돌리는 6구역만은 453초, 101개). `determinism` 구역은 재지 못했습니다 |
+| `runner-checks` | `tools/m2_runner_checks.py` | 전체 | `determinism` 구역을 뺀 나머지 477~481초, 247개(윈도우에서 돌리는 6구역만은 453초, 101개). `determinism` 구역은 따로 75초, 15개 |
+| `m3-engine-checks` | `tools/m3_engine_checks.py` (다섯 가문의 견고성, 재현성, 노드 장부. 예전 실행 파일과 견주는 `compat` 구역은 건너뜀) | 전체 | 마일스톤 3 병합 뒤 752,601개(예전 실행 파일을 준 실행 기준). 시간은 이 스크립트로 재지 않았습니다 |
+| `m3-runner-checks` | `tools/m3_runner_checks.py` (마일스톤 3 실행기 검사, 대국 없음) | 전체 | 1초 미만, 75개 |
 
 - 빠른 검사 전체는 처음 2분 40초~3분 10초, 다시 돌리면 1분 20초였습니다.
 - 전체 검사의 도구들은 python-chess가 필요합니다(없으면 `skipped`).
