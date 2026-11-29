@@ -36,13 +36,26 @@ every other move.
 """
 
 import argparse
+import os
 import random
 import sys
 
 import chess
 import chess.engine
 
-STOCKFISH = "/usr/games/stockfish"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def configured_stockfish():
+    """The league's Stockfish: $CEC_STOCKFISH or [stockfish] path of
+    config/league.toml (a bare name is looked up on PATH)."""
+    sys.path.insert(0, os.path.join(ROOT, "league"))
+    from cec.config import Config
+
+    return Config.load().stockfish_path
+
+
+STOCKFISH = configured_stockfish()
 SCREEN_DEPTH = 8
 MATE_DEPTH = 14
 DEEP_DEPTH = 16

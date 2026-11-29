@@ -39,9 +39,18 @@ import chess
 import chess.engine
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_ENGINE = os.path.join(ROOT, "engine", "target", "release", "cec-engine")
+DEFAULT_ENGINE = os.path.join(ROOT, "engine", "target", "release", "cec-engine" + (".exe" if os.name == "nt" else ""))
 DEFAULT_OPENINGS = os.path.join(ROOT, "data", "openings-provisional.json")
-STOCKFISH = "/usr/games/stockfish"
+def configured_stockfish():
+    """The league's Stockfish: $CEC_STOCKFISH or [stockfish] path of
+    config/league.toml (a bare name is looked up on PATH)."""
+    sys.path.insert(0, os.path.join(ROOT, "league"))
+    from cec.config import Config
+
+    return Config.load().stockfish_path
+
+
+STOCKFISH = configured_stockfish()
 
 ABILITIES = ["calc", "vision", "focus", "mental", "opening", "endgame", "positional", "memory",
              "diligence"]

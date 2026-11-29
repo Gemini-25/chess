@@ -93,7 +93,9 @@ class Context:
         self.build = engine_build_info(config.engine_path, config.root)
         self.started = time.monotonic()
         self._profiles = {}
-        self.opening_problems = opening_set_problems(self.opening_set, config, self.build)
+        self.opening_problems = opening_set_problems(
+            self.opening_set, config, self.build, base_budget=self.league_base_budget
+        )
         if self.opening_problems and not getattr(args, "allow_stale_openings", False):
             raise ConfigError(
                 f"opening set {self.openings_path} cannot be used for a measurement: "
@@ -245,15 +247,26 @@ def opening_set_digest(openings):
     return profiles.profile_hash([opening.get("fen") for opening in openings])
 
 
-def opening_set_problems(opening_set, config, build):
+def opening_set_problems(opening_set, config, build, base_budget=None):
     """Why an opening set must not be measured on (a list of texts; empty
     when it is fine). The spec keeps an opening only when the referee scores
     it within +-0.5 pawns, so the set has to be generated or checked by the
-    referee that is in use: the same family and the same engine binary."""
+    referee that is in use: the same family, the same engine binary and the
+    same referee nodes (8 B of the league's B, `base_budget`; by default the
+    B of `config`). A tool that plays at another B with --base-budget still
+    uses the league's set, so the league's B is what counts."""
     meta = opening_set.get("meta") or {}
     if meta.get("note") == "start position only":
         return []
     problems = []
+    league_b = int(base_budget if base_budget is not None else config.base_budget)
+    wanted = int(config.openings.get("final_factor", 8)) * league_b
+    nodes = meta.get("verified_final_nodes") if meta.get("verified_binary") else meta.get("final_nodes")
+    if nodes != wanted:
+        problems.append(
+            f"it was checked with {nodes if nodes is not None else 'unknown'} referee nodes, "
+            f"the league's B {league_b:,} needs {wanted:,}"
+        )
     try:
         with open(config.referee_profile_path, "r", encoding="utf-8-sig") as handle:
             referee_family = json.load(handle).get("family")

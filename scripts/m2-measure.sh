@@ -3,5 +3,5 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 find_python
-echo "[m2-measure] using $PYTHON"
+echo "[m2-measure] using $PYTHON" >&2
 exec "$PYTHON" "$SCRIPTS_DIR/cec_measure.py" "$@"

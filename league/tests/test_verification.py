@@ -2,10 +2,13 @@
 (reports/m2-verification.md). Each test names the finding it guards.
 """
 
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -208,20 +211,43 @@ class OpeningRulesTest(common.TempDirTestCase):
     def test_a_set_of_another_referee_or_binary_is_not_measured_on(self):
         config = Config.load()
         build = {"binary_sha256": "a" * 64}
-        good = {"meta": {"referee_family": "alphabeta", "engine_binary": "a" * 64}, "openings": []}
+        nodes = 8 * config.base_budget
+        good = {"meta": {"referee_family": "alphabeta", "engine_binary": "a" * 64, "final_nodes": nodes}, "openings": []}
         self.assertEqual(measure.opening_set_problems(good, config, build), [])
-        wrong_family = {"meta": {"referee_family": "baseline", "engine_binary": "a" * 64}, "openings": []}
+        wrong_family = {"meta": dict(good["meta"], referee_family="baseline"), "openings": []}
         self.assertEqual(len(measure.opening_set_problems(wrong_family, config, build)), 1)
-        old_binary = {"meta": {"referee_family": "alphabeta", "engine_binary": "b" * 64}, "openings": []}
+        old_binary = {"meta": dict(good["meta"], engine_binary="b" * 64), "openings": []}
         self.assertEqual(len(measure.opening_set_problems(old_binary, config, build)), 1)
         verified = {
-            "meta": {"referee_family": "alphabeta", "engine_binary": "b" * 64, "verified_binary": "a" * 64},
+            "meta": dict(good["meta"], engine_binary="b" * 64, final_nodes=1, verified_binary="a" * 64,
+                         verified_final_nodes=nodes),
             "openings": [],
         }
         self.assertEqual(measure.opening_set_problems(verified, config, build), [])
         # A referee family override is what counts.
         baseline = config.with_overrides({"referee": {"family": "baseline"}})
         self.assertEqual(measure.opening_set_problems(wrong_family, baseline, build), [])
+
+    def test_a_set_checked_at_another_b_is_not_measured_on(self):
+        config = Config.load()
+        build = {"binary_sha256": "a" * 64}
+        meta = {"referee_family": "alphabeta", "engine_binary": "a" * 64, "final_nodes": 8 * config.base_budget}
+        self.assertEqual(measure.opening_set_problems({"meta": meta, "openings": []}, config, build), [])
+        # Made at another B, or never told which referee nodes it used.
+        for wrong in (dict(meta, final_nodes=8 * 20000), {k: v for k, v in meta.items() if k != "final_nodes"}):
+            problems = measure.opening_set_problems({"meta": wrong, "openings": []}, config, build)
+            self.assertEqual(len(problems), 1)
+            self.assertIn("referee nodes", problems[0])
+        # The last verification counts, not the generation.
+        verified = dict(meta, final_nodes=8 * 20000, verified_binary="a" * 64, verified_final_nodes=8 * config.base_budget)
+        self.assertEqual(measure.opening_set_problems({"meta": verified, "openings": []}, config, build), [])
+        # A tool playing at another B (--base-budget) still wants the league's set.
+        other_b = config.with_base_budget(60000)
+        self.assertEqual(
+            measure.opening_set_problems({"meta": meta, "openings": []}, other_b, build, base_budget=config.base_budget),
+            [],
+        )
+        self.assertEqual(len(measure.opening_set_problems({"meta": meta, "openings": []}, other_b, build)), 1)
 
     @common.requires_engine
     def test_verify_drops_what_the_referee_no_longer_accepts(self):
@@ -242,6 +268,20 @@ class OpeningRulesTest(common.TempDirTestCase):
         self.assertEqual([o["id"] for o in checked["openings"]], [o["id"] for o in made["openings"]])
         self.assertEqual([d["id"] for d in report["dropped"]], [90, 91])
         self.assertEqual(checked["meta"]["verified_dropped"], 2)
+        # Verifying in place never shrinks a set below --min-count.
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "set.json")
+            openings.save_set(bad, path)
+            with open(path, "rb") as handle:
+                before = handle.read()
+            argv = ["--verify", "--file", path, "--base-budget", "300", "--referee-family", common.TEST_FAMILY]
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(openings.main(argv + ["--min-count", "5"]), 1)
+            with open(path, "rb") as handle:
+                self.assertEqual(handle.read(), before)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(openings.main(argv + ["--min-count", "4"]), 0)
+            self.assertEqual(len(openings.load_set(path)["openings"]), 4)
 
     def test_odd_lengths_are_not_generated(self):
         class Probe(openings.OpeningGenerator):

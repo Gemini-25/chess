@@ -1,0 +1,4 @@
+# Line endings of the wrappers, whatever core.autocrlf says: bash needs LF,
+# cmd.exe is safest with CRLF.
+*.sh text eol=lf
+*.cmd text eol=crlf

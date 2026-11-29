@@ -33,8 +33,8 @@ def build_engine(args):
     c.run(TAG, [cargo, "build", "--release"], cwd=c.ENGINE_DIR)
 
 
-def setup_venv(args):
-    venv_dir = os.path.abspath(args.venv)
+def setup_venv():
+    venv_dir = os.path.join(c.REPO_ROOT, ".venv")
     python = c.venv_python(venv_dir)
     if os.path.isfile(python):
         c.say(TAG, f"virtual environment exists: {venv_dir}")
@@ -42,9 +42,10 @@ def setup_venv(args):
         c.say(TAG, f"creating the virtual environment {venv_dir}")
         code = c.run(TAG, [sys.executable, "-m", "venv", venv_dir], check=False)
         if code != 0 or not os.path.isfile(python):
+            version = f"{sys.version_info[0]}.{sys.version_info[1]}"
             raise c.ScriptError(
                 "could not create the virtual environment. On Debian/Ubuntu install the venv module "
-                "first (sudo apt install python3-venv), or run with --no-dev"
+                f"of this Python first (sudo apt install python{version}-venv), or run with --no-dev"
             )
     pip_ok = c.run(TAG, [python, "-m", "pip", "--version"], check=False) == 0
     if not pip_ok:
@@ -112,7 +113,6 @@ def main():
     parser.add_argument("--no-dev", action="store_true", help="skip .venv and python-chess (no network)")
     parser.add_argument("--skip-build", action="store_true", help="do not run cargo build")
     parser.add_argument("--skip-smoke", action="store_true", help="do not run the smoke check")
-    parser.add_argument("--venv", default=os.path.join(c.REPO_ROOT, ".venv"), help="virtual environment folder")
     args = parser.parse_args()
 
     c.say(TAG, f"repository: {c.REPO_ROOT}")
@@ -129,24 +129,24 @@ def main():
     if args.no_dev:
         c.say(TAG, "skipping .venv and python-chess (--no-dev); the league runs on this Python as it is")
     else:
-        runner_python = setup_venv(args)
+        runner_python = setup_venv()
 
     if not args.skip_smoke:
         smoke_engine(engine)
         smoke_game(runner_python)
 
     stockfish = c.load_config().stockfish_path
-    if os.path.isfile(stockfish) or c.which(stockfish):
-        c.say(TAG, f"Stockfish found: {stockfish} (needed only by tools/m2_bcal.py and tools/m2_stockfish_external.py)")
+    if c.stockfish_found(stockfish):
+        c.say(TAG, f"Stockfish found: {stockfish} (needed only by the bcal and stockfish-external measurements)")
     else:
-        c.say(TAG, f"Stockfish not found at {stockfish}: only tools/m2_bcal.py and "
-                   "tools/m2_stockfish_external.py need it ([stockfish] path in config/league.toml)")
-    demo = "scripts\\demo.ps1" if c.IS_WINDOWS else "scripts/demo.sh"
-    check = "scripts\\check.ps1" if c.IS_WINDOWS else "scripts/check.sh"
+        c.say(TAG, f"Stockfish not found at {stockfish}: only the bcal and stockfish-external measurements need it; "
+                   "give its full path in [stockfish] path of config/league.toml or in CEC_STOCKFISH")
+    demo = "scripts\\demo.cmd" if c.IS_WINDOWS else "scripts/demo.sh"
+    check = "scripts\\check.cmd" if c.IS_WINDOWS else "scripts/check.sh"
     print()
     print("Setup finished. Next steps (docs/run-guide.md has the details):")
-    print(f"  {demo}            a few demo games, saved as PGN for a chess GUI")
-    print(f"  {check}           engine tests, clippy and runner tests")
+    print(f"  {demo:<20} demo games, opened as a replay page in the browser (and saved as PGN)")
+    print(f"  {check:<20} engine tests, clippy and runner tests")
     print("  engine for a chess GUI: " + engine)
     return 0
 

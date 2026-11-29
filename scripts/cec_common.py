@@ -1,8 +1,9 @@
 """Shared helpers of the one-shot scripts in scripts/ (standard library only).
 
-The shell wrappers (scripts/*.sh, scripts/*.ps1) only find a Python 3.11+
-interpreter and start the matching cec_*.py file; everything else lives in
-Python so that Linux, macOS and Windows run the same code.
+The wrappers (scripts/*.sh, scripts/*.ps1, scripts/*.cmd) only find a Python
+3.11+ interpreter and start the matching cec_*.py file in the caller's folder;
+everything else lives in Python so that Linux, macOS and Windows run the same
+code. Relative paths in the options are read from the caller's folder.
 """
 
 import codecs
@@ -132,17 +133,36 @@ def has_module(python, module):
 
 
 def dev_python():
-    """An interpreter that has python-chess, or None."""
+    """An interpreter that has python-chess, or None: the one running this
+    script (CEC_PYTHON points the wrappers at it) or the repository's .venv."""
     for candidate in (sys.executable, venv_python()):
         if candidate and os.path.isfile(candidate) and has_module(candidate, "chess"):
             return candidate
     return None
 
 
+NEEDS_CHESS = "needs python-chess: run scripts/setup (without --no-dev), or set CEC_PYTHON to a Python that has it"
+
+
+def stockfish_found(path):
+    """The runner starts Stockfish by the path the configuration gives
+    (league/cec/config.py looks a bare name up on PATH first), so a file
+    must be there."""
+    return os.path.isfile(path)
+
+
+def short(path):
+    """A path below the repository as a relative path (for messages)."""
+    text = str(path)
+    if os.path.isabs(text) and inside(text, REPO_ROOT):
+        return os.path.relpath(text, REPO_ROOT)
+    return text
+
+
 def quote(args):
     out = []
     for arg in args:
-        arg = str(arg)
+        arg = short(arg)
         out.append(f'"{arg}"' if (" " in arg or not arg) else arg)
     return " ".join(out)
 
@@ -152,7 +172,7 @@ def run(tag, args, cwd=REPO_ROOT, log_path=None, env=None, check=True):
     returns the exit code. Progress lines that end in a carriage return are
     passed through as they come."""
     args = [str(a) for a in args]
-    say(tag, f"$ {quote(args)}   (in {os.path.relpath(cwd, REPO_ROOT) if cwd.startswith(REPO_ROOT) else cwd})")
+    say(tag, f"$ {quote(args)}   (in {short(cwd) if cwd != REPO_ROOT else 'the repository root'})")
     log = None
     if log_path:
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
@@ -204,17 +224,31 @@ def run(tag, args, cwd=REPO_ROOT, log_path=None, env=None, check=True):
     return code
 
 
+def output_dir(path, option):
+    """Checks an output folder given on the command line: it must not be a
+    file and must not be inside the repository's .git folder."""
+    if os.path.exists(path) and not os.path.isdir(path):
+        raise ScriptError(f"{option} {path} is a file, not a folder")
+    if inside(path, os.path.join(REPO_ROOT, ".git")):
+        raise ScriptError(f"{option} must not be inside .git/")
+    return path
+
+
 def ensure_ignored_dir(path):
-    """Creates `path`; inside the repository it also gets a .gitignore that
-    ignores everything in it, so that logs and exports never show up in git."""
+    """Creates `path`. A folder inside the repository that this call creates
+    (or that is still empty) also gets a .gitignore that ignores everything in
+    it, so that logs and exports never show up in git. A folder that already
+    holds files is left as it is: a marker there could hide tracked work."""
+    fresh = not os.path.isdir(path) or not os.listdir(path)
     os.makedirs(path, exist_ok=True)
-    real = os.path.realpath(path)
-    root = os.path.realpath(REPO_ROOT)
-    if (real + os.sep).startswith(root + os.sep):
+    if fresh and inside(path, REPO_ROOT) and not same_path(path, REPO_ROOT):
         marker = os.path.join(path, ".gitignore")
-        if not os.path.exists(marker):
-            with open(marker, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write("# created by scripts/: generated files, not part of the repository\n*\n")
+        with open(marker, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("# created by scripts/: generated files, not part of the repository\n*\n")
+
+
+def same_path(a, b):
+    return os.path.realpath(a) == os.path.realpath(b)
 
 
 def inside(path, folder):
@@ -224,6 +258,7 @@ def inside(path, folder):
 
 
 def cpu_jobs():
+    """Logical cores (hyper-threads count) minus one."""
     return max(1, (os.cpu_count() or 2) - 1)
 
 

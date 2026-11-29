@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import tomllib
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -150,9 +151,19 @@ class Config:
 
     @property
     def stockfish_path(self):
-        return os.environ.get(ENV_STOCKFISH) or self.resolve(
-            self.data.get("stockfish", {}).get("path", "stockfish")
-        )
+        """$CEC_STOCKFISH, else [stockfish] path. A bare program name
+        ("stockfish") is looked up on PATH; any other relative path in the
+        file is read against the root."""
+        from_env = os.environ.get(ENV_STOCKFISH)
+        value = from_env or self.data.get("stockfish", {}).get("path", "stockfish")
+        if os.path.basename(value) == value:
+            found = shutil.which(value)
+            if found:
+                return found
+        path = value if from_env else self.resolve(value)
+        if os.name == "nt" and not path.lower().endswith(".exe") and not os.path.exists(path):
+            path += ".exe"
+        return path
 
     @property
     def referee_profile_path(self):

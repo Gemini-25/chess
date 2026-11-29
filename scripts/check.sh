@@ -3,5 +3,5 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 find_python
-echo "[check] using $PYTHON"
+echo "[check] using $PYTHON" >&2
 exec "$PYTHON" "$SCRIPTS_DIR/cec_check.py" "$@"

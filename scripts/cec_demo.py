@@ -1,25 +1,27 @@
-"""Demo: a few games between the test profiles, stored and exported as PGN.
+"""Demo: a few games between the test profiles, shown in a browser and as PGN.
 
 Started by scripts/demo.sh or scripts/demo.ps1:
 
     scripts/demo.sh                          # 12 games at B = 2,000 into data/demo/
     scripts/demo.sh --games 24 --jobs 3
     scripts/demo.sh --base-budget 30000      # league budget: about 20 CPU seconds a game
-    scripts/demo.sh --out /some/folder
+    scripts/demo.sh --out /some/folder --no-open
 
 The games go into <out>/demo.sqlite under a run named after the settings, so
 running the script again continues (finished games are skipped) and other
-settings get a run of their own. Nothing stored is ever deleted. The PGN of
-the run is written next to the database (rebuilt from it every time).
+settings get a run of their own. Nothing stored is ever deleted. Next to the
+database the script writes, rebuilt from it every time, the PGN of the run and
+a replay page (<run>.html, see scripts/cec_viewer.py) that it opens in the
+default browser.
 """
 
 import argparse
 import json
 import os
-import sqlite3
 import sys
 
 import cec_common as c
+import cec_viewer
 
 TAG = "demo"
 
@@ -85,7 +87,7 @@ def run_name(args, openings, engine):
 
 
 def summary(db_path, run):
-    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    db = cec_viewer.open_readonly(db_path)
     run_row = db.execute("SELECT id FROM runs WHERE name = ?", (run,)).fetchone()
     if run_row is None:
         return
@@ -123,13 +125,16 @@ def main():
     parser = argparse.ArgumentParser(prog="scripts/demo", description=__doc__.splitlines()[0])
     parser.add_argument("--games", type=int, default=12, help="number of games (default 12: six pairings, both colours)")
     parser.add_argument("--base-budget", type=int, default=2000, help="B, nodes per move (default 2000; league: 30000)")
-    parser.add_argument("--jobs", type=int, default=None, help="concurrent games (default: CPU cores - 1)")
+    parser.add_argument("--jobs", type=int, default=None, help="concurrent games (default: logical CPU cores - 1)")
     parser.add_argument("--out", default=os.path.join(c.REPO_ROOT, "data", "demo"), help="output folder (default data/demo)")
     parser.add_argument("--seed", type=int, default=2026, help="run seed (default 2026)")
     parser.add_argument("--referee", default="every_move", choices=("every_move", "on_demand", "off"))
+    parser.add_argument("--no-open", action="store_true", help="do not open the replay page in a browser")
     args = parser.parse_args()
     if args.games < 1:
         raise c.ScriptError("--games must be at least 1")
+    if args.jobs is not None and args.jobs < 1:
+        raise c.ScriptError("--jobs must be at least 1")
     if args.base_budget < 100:
         raise c.ScriptError("--base-budget must be at least 100")
 
@@ -137,7 +142,7 @@ def main():
     engine = c.require_engine(TAG)
     config = c.load_config()
     openings = load_openings(config)
-    out = os.path.abspath(args.out)
+    out = c.output_dir(os.path.abspath(args.out), "--out")
     c.ensure_ignored_dir(out)
     run = run_name(args, openings, engine)
     jobs = build_jobs(args.games, openings, args.referee)
@@ -161,14 +166,20 @@ def main():
         raise c.ScriptError(f"the batch failed (exit {code}); the games that finished are kept in {db_path}")
     c.run(TAG, [sys.executable, "-m", "cec", "pgn", "--db", db_path, "--run", run, "--out", pgn_path],
           cwd=c.LEAGUE_DIR)
+    html_path, shown, _ = cec_viewer.build(db_path, os.path.join(out, f"{run}.html"), run=run)
+    c.say(TAG, f"replay page with {shown} games: {html_path}")
     summary(db_path, run)
     print()
     print("Next steps:")
+    print(f"  Replay page: {html_path}")
+    print("  - opens in any browser, no network needed (arrow keys step through a game).")
     print(f"  PGN file: {pgn_path}")
     print("  - open it in any chess program (File > Open / Load PGN), or")
     print("  - paste its text into an online analysis board that imports PGN.")
-    print("  Each move carries a comment {own score/depth nodes ref referee score}.")
+    print("  Each PGN move carries a comment {own score/depth nodes ref referee score}.")
     print(f"  More games: run the demo again with --games {args.games * 2} (finished games are kept).")
+    if not args.no_open:
+        cec_viewer.open_page(html_path, TAG)
     return 0
 
 

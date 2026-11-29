@@ -452,14 +452,19 @@ def main(argv=None):
 
         checked, report = verify_set(load_set(source), config, base_budget=args.base_budget, progress=verify_progress)
         print(file=sys.stderr)
-        save_set(checked, target)
+        # A set that falls below --min-count is not written: verifying in
+        # place must never shrink the set that is in use.
+        enough = report["kept"] >= args.min_count
+        if enough:
+            save_set(checked, target)
         print(
             f"verified {source}: {report['kept']} kept, {len(report['dropped'])} dropped, "
-            f"largest score change {report['largest_change_cp']} cp; written to {target}"
+            f"largest score change {report['largest_change_cp']} cp; "
+            + (f"written to {target}" if enough else f"nothing written, {target} is unchanged")
         )
         for item in report["dropped"][:20]:
             print(f"dropped opening {item['id']} ({item['moves']}): {item['reason']}")
-        if report["kept"] < args.min_count:
+        if not enough:
             print(
                 f"error: only {report['kept']} openings are left (at least {args.min_count} are needed); "
                 "generate a new set",
