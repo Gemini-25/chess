@@ -32,3 +32,57 @@ jobs:
       - name: Match runner tests
         working-directory: league
         run: python -m unittest discover -s tests
+
+  scripts-windows:
+    # The Windows launchers (scripts\*.cmd, scripts\*.ps1) at toy size: the
+    # one-shot scripts of docs/run-guide.md on a real Windows machine.
+    name: run-guide scripts (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Install Python 3.11 (the minimum)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: setup.cmd (build, engine and runner smoke test)
+        shell: cmd
+        run: scripts\setup.cmd --no-dev
+      - name: demo.cmd (4 games, replay page and PGN)
+        shell: cmd
+        run: scripts\demo.cmd --games 4 --jobs 2 --no-open
+      - name: view.cmd from a subfolder (paths follow the caller's folder)
+        shell: cmd
+        run: |
+          cd data
+          ..\scripts\view.cmd --db demo\demo.sqlite --out demo\view-test.html
+          if not exist demo\view-test.html exit /b 1
+      - name: cec.cmd play
+        shell: cmd
+        run: scripts\cec.cmd play --white profiles\test\standard.json --black profiles\test\attacker.json --opening 0 --seed 1 --base-budget 2000 --quiet
+      - name: m2-measure.ps1 typed at a PowerShell 7 prompt (comma list as an array)
+        shell: pwsh
+        run: |
+          & scripts\m2-measure.ps1 --quick --out "$env:RUNNER_TEMP\m2q" --jobs 2 --steps openings,repro,band
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "$env:RUNNER_TEMP\m2q\reports\m2-band.md")) { exit 1 }
+      - name: check.ps1 under Windows PowerShell 5.1 (runner tests)
+        shell: powershell
+        run: |
+          & scripts\check.ps1 --only runner-tests
+          exit $LASTEXITCODE
+      - name: Upload the demo replay page and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-scripts
+          path: |
+            data/demo/*.html
+            data/demo/*.pgn
+            ${{ runner.temp }}/m2q/reports/
+            ${{ runner.temp }}/m2q/logs/
+          if-no-files-found: warn
