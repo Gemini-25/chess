@@ -1,0 +1,46 @@
+# Tactical suite of the alpha-beta family: mates in 2 and 3 and simple material wins.
+# Nominated by Stockfish 16 (tools/m2_tactics.py build, seed 2026) and re-checked with
+# "tools/m2_tactics.py verify": mates by exhaustive search (every move of both sides),
+# material wins by Stockfish at depth 18. Two nominated mates were dropped because the
+# exhaustive search found five and six key moves ("mate3 2" and "mate3 4").
+# Format: <FEN> bm <uci moves>; id "<kind> <n>"; c0 "<how it was found>";
+8/1k3p2/pP6/Rb2b2r/8/1P2Q1Rq/3B2P1/1N4K1 b - - 1 40 bm h3h1; id "mate2 1"; c0 "sf mate 2 depth 14";
+r6k/8/8/P5p1/1pr4P/1P2qN2/6P1/4QK1n b - - 2 51 bm c4c1; id "mate2 2"; c0 "sf mate 2 depth 14";
+r6k/8/8/P5p1/1p5P/1P2q1Q1/6P1/2r1NK2 b - - 2 53 bm a8f8; id "mate2 3"; c0 "sf mate 2 depth 14";
+r7/2p5/p1P2k2/P4P2/3p1pp1/1n6/5Pr1/3K4 b - - 0 36 bm d4d3; id "mate2 4"; c0 "sf mate 2 depth 14";
+2r4r/1p3kp1/5p2/P2p3p/3qb1nP/4R1n1/3B2P1/2q1R1K1 b - - 0 34 bm d4e3; id "mate2 5"; c0 "sf mate 2 depth 14";
+2r4r/1p3kp1/5p2/P2p3p/3qb1nP/4R1n1/6P1/4B1K1 b - - 0 35 bm d4e3 c8c1; id "mate2 6"; c0 "sf mate 2 depth 14";
+4k1nr/2p2Rpp/8/p3p3/2rPP1B1/1p1q2P1/3N4/3K4 b k - 0 36 bm c4c1; id "mate2 7"; c0 "sf mate 2 depth 14";
+7r/2pB2p1/4k2P/2n1p3/8/1p6/p5r1/3K4 b - - 1 58 bm c5d7 e6d7; id "mate2 8"; c0 "sf mate 2 depth 14";
+5kr1/3r1pp1/1Q1Pb2p/p1p1P3/7P/P7/N3P1BP/4KRB1 w - - 2 31 bm b6b8; id "mate2 9"; c0 "sf mate 2 depth 14";
+5kr1/3r1pp1/1Q1P3p/p1p1Pb2/7P/P3B3/N3P1BP/4KR2 w - - 4 32 bm b6b8; id "mate2 10"; c0 "sf mate 2 depth 14";
+r5k1/Np4bp/6p1/3p4/2q5/2P5/PPb4P/2R1K3 b - - 3 31 bm a8f8; id "mate3 1"; c0 "sf mate 3 depth 14";
+1r2k2r/1P2b1p1/1Q1p3p/3B3P/2pPRp2/R7/1B2PPK1/8 w - - 7 38 bm b6c7; id "mate3 3"; c0 "sf mate 3 depth 14";
+8/5p2/4kP2/4n3/pr2P3/4K3/3R4/2q5 b - - 2 64 bm c1e1 b4b2; id "mate3 5"; c0 "sf mate 3 depth 14";
+8/pr1B3k/3RQrpb/8/2p2P2/P3P1KR/1P6/8 w - - 3 35 bm e6f6; id "mate3 6"; c0 "sf mate 3 depth 14";
+r1qk2N1/2p3Qp/1pnp4/5b2/1p1P4/4PP2/P6P/R4RK1 w - - 0 29 bm g8f6; id "mate3 7"; c0 "sf mate 3 depth 14";
+7k/5B2/p5p1/6N1/5P2/4P1K1/3r3P/7q b - - 4 47 bm d2g2; id "mate3 8"; c0 "sf mate 3 depth 14";
+8/8/p3NkB1/4q3/6K1/8/7r/8 b - - 13 59 bm h2g2; id "mate3 9"; c0 "sf mate 3 depth 14";
+8/5kp1/8/4n2p/7P/3B1p2/2P3r1/5N1K b - - 5 51 bm e5g4; id "mate3 10"; c0 "sf mate 3 depth 14";
+8/1k3p2/pP6/Rb5r/8/1P2Q1K1/3B2P1/1N5q b - - 0 42 bm h1h4; id "material 1"; c0 "sf best +546 second +238 depth 16";
+r2qk1r1/1pp5/p1n1b1P1/PP4np/N1Pp1p2/bQ1P4/3NPP2/R3KB1R b KQq - 0 20 bm a6b5; id "material 2"; c0 "sf best +255 second +0 depth 16";
+5kr1/4pp2/2b2n2/1p3PQ1/4P2p/1B6/6K1/3R4 w - - 1 44 bm d1d8; id "material 3"; c0 "sf best +255 second +4 depth 16";
+r5k1/pp2B1bp/6p1/1N1p2q1/8/2P2P2/PPQ1b2P/R3K3 b Q - 1 24 bm g5g1; id "material 4"; c0 "sf best +646 second +88 depth 16";
+r2q4/1p1b1r1k/p2p3p/2pN1p1N/1Pnb4/6PP/P1Q3B1/1RB3KR w - - 3 30 bm g1h2; id "material 5"; c0 "sf best +401 second +36 depth 16";
+8/7k/p1p4p/2P2q2/P2b4/4B1PP/7K/3n1RR1 b - - 1 44 bm f5c2; id "material 6"; c0 "sf best +504 second +0 depth 16";
+5k2/1p2bqpr/1Pp1pnQ1/p2p2B1/P2PP3/7P/1P3PB1/R4K1R w - - 0 22 bm g6f7; id "material 7"; c0 "sf best +592 second +0 depth 16";
+rnbq1rk1/4n1b1/1ppNp1p1/3pPpPp/pP1P1P2/2P1BN1B/P6P/R2QK2R w - f6 0 20 bm g5f6; id "material 8"; c0 "sf best +518 second +169 depth 16";
+r2qkb1r/p1pppppp/b1n2n2/1p6/2P5/P3P3/RP1P1PPP/1NBQKBNR w Kkq - 1 5 bm c4b5; id "material 9"; c0 "sf best +506 second +20 depth 16";
+r1q1k1r1/2p3Qp/1pnpb3/5B2/1p1PN3/4PP2/P6P/R4RK1 w - - 1 27 bm e4f6; id "material 10"; c0 "sf best +857 second +283 depth 16";
+r2n4/p2k1r2/P2bpnp1/8/1PQ5/4p2p/4K2P/2RR4 w - - 5 36 bm c4c7; id "material 11"; c0 "sf best +505 second +52 depth 16";
+r2n4/p2k1r2/P2bp1p1/3n4/1PQ5/2R1p2p/4K2P/3R4 w - - 7 37 bm d1d5; id "material 12"; c0 "sf best +386 second -213 depth 16";
+4rrk1/ppp1qp1p/7p/P2b4/1n1PP1PP/2P5/P5B1/RN2KQNR b KQ - 0 18 bm d5e4; id "material 13"; c0 "sf best +415 second +116 depth 16";
+3r1r1k/p4p1p/4q1P1/Pp2P2p/7P/5N2/3NK1Q1/n6R w - - 0 31 bm g6g7; id "material 14"; c0 "sf best +575 second -89 depth 16";
+r2q3r/p3k3/1p2pp1b/3N4/2p5/8/PK2NP1P/R2Q3R b - - 0 24 bm d8d5; id "material 15"; c0 "sf best +312 second +61 depth 16";
+r7/p2bqkbQ/2pp4/8/4Ppp1/1P5r/PB1NNP1P/R3K2R w - - 1 29 bm h7g7; id "material 16"; c0 "sf best +748 second -299 depth 16";
+2b1r1kr/p5q1/2pR4/8/5BN1/1P6/P3NP1P/5KR1 b - - 0 40 bm c8g4; id "material 17"; c0 "sf best +488 second +217 depth 16";
+1n6/8/1pB1k3/p2p4/P2P1p2/2R3r1/1P3K2/8 b - - 5 42 bm g3c3; id "material 18"; c0 "sf best +575 second +203 depth 16";
+8/n1k5/8/p7/P2K4/1P6/8/8 b - - 0 65 bm c7b6; id "material 19"; c0 "sf best +364 second +0 depth 16";
+rnbq1k1r/p3p1b1/2p4B/8/1pB1n1P1/8/PPP2P2/RN1QK1NR b Q - 0 16 bm d8d1; id "material 20"; c0 "sf best +424 second -148 depth 16";
+rnb2k1r/p3p1b1/2p4B/6n1/1pB3P1/8/PPP2P2/RN1K2NR w - - 1 18 bm h6g7; id "material 21"; c0 "sf best +205 second -131 depth 16";
+r7/3p2kp/p1b1pb2/8/1R6/4B1n1/PP4N1/R5K1 w - - 0 34 bm b4g4; id "material 22"; c0 "sf best +360 second -142 depth 16";

@@ -609,7 +609,7 @@ fn null_move_round_trip() {
 
 #[test]
 fn evaluation_is_symmetric() {
-    use cec_engine::eval::evaluate;
+    use cec_engine::eval::simple::evaluate;
     assert_eq!(evaluate(&Position::startpos()), 0);
     // Mirrored positions evaluate to the same value for the side to move.
     let w = pos("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3");

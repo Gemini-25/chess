@@ -650,6 +650,7 @@ def t_handshake(rep, path):
             "option name NodeClock type check default false",
             "option name DrawScore type spin default 0 min -10000 max 10000",
             "option name Seed type string default 0",
+            "option name BaseBudget type spin default 20000 min 100 max 100000000",
         ]
         for exp in expected:
             rep.check(exp in options, "option line present: " + exp, repr(options))
@@ -660,7 +661,7 @@ def t_handshake(rep, path):
             "option line present: Profile type string",
             repr(profile),
         )
-        rep.check(len(options) == 5, "exactly the five specified options", repr(options))
+        rep.check(len(options) == 6, "exactly the six specified options", repr(options))
         other = [
             l
             for l in lines

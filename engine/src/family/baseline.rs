@@ -13,7 +13,7 @@
 //! which both sides have many pawns about to promote makes even a depth-1
 //! search practically endless (hundreds of millions of nodes).
 
-use crate::eval::{evaluate, PIECE_VALUE};
+use crate::eval::simple::{evaluate, PIECE_VALUE};
 use crate::family::{
     Family, Score, SearchInfo, SearchMonitor, SearchRequest, SearchResult, MATE_SCORE, MAX_PLY,
 };

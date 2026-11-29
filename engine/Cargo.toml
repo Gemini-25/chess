@@ -16,6 +16,11 @@ path = "src/main.rs"
 # Deliberately empty: the engine uses the standard library only.
 [dependencies]
 
+[features]
+# Development only: lets `examples/abmatch` replace the feature set of a
+# family-pack level (`--pack-mask`). League builds never enable it.
+tuning = []
+
 [profile.release]
 opt-level = 3
 lto = "fat"

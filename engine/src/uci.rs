@@ -37,6 +37,7 @@
 //!
 //! Extensions (one reply line starting with the keyword, except `d`/`perft`):
 //! `d`, `fen`, `legal`, `status`, `san`, `perft N` / `go perft N`, `eval`.
+//! `eval trace` prints several `trace ...` lines before its `eval` line.
 
 use std::cell::Cell;
 use std::io::{BufRead, Write};
@@ -45,11 +46,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::eval::evaluate;
+use crate::eval::{self, EvalParams};
 use crate::family::{
     self, EngineOptions, Family, Score, SearchInfo, SearchMonitor, SearchRequest, SearchResult,
+    BASE_BUDGET_MAX, BASE_BUDGET_MIN, DEFAULT_BASE_BUDGET,
 };
-use crate::limits::{plan_go, GoParams, MAX_CLOCK_VALUE};
+use crate::limits::{plan_go_with, GoParams, MAX_CLOCK_VALUE};
 use crate::perft::{divide, MAX_PERFT_DEPTH};
 use crate::position::Position;
 use crate::profile::Profile;
@@ -508,13 +510,42 @@ impl Engine {
             }
             "san" => self.cmd_san(),
             "perft" => self.cmd_perft(seq, rest),
-            "eval" => {
-                let value = evaluate(&self.pos);
-                self.say(&format!("eval {value}"));
-            }
+            "eval" => self.cmd_eval(rest),
             _ => self.say(&format!("info string unknown command: {}", sanitize(line))),
         }
         Flow::Continue
+    }
+
+    /// `eval`: one line with the static evaluation of the current position
+    /// as the active family sees it (the `baseline` family uses the simple
+    /// Milestone 1 evaluator, every other family the full evaluation with
+    /// the parameters of the profile).
+    ///
+    /// `eval trace`: the full evaluation with the parameters of the profile
+    /// broken down by group, as `trace ...` lines, followed by the `eval`
+    /// line of that evaluation.
+    fn cmd_eval(&mut self, rest: &str) {
+        let trace = rest.split_whitespace().next() == Some("trace");
+        if trace {
+            let params = EvalParams::from_profile(&self.profile);
+            let t = eval::eval_trace(&self.pos, &params);
+            self.say(&format!(
+                "trace positional {} endgame {}",
+                params.positional(),
+                params.endgame()
+            ));
+            for line in t.lines() {
+                self.say(&format!("trace {line}"));
+            }
+            self.say(&format!("eval {}", t.side_to_move));
+            return;
+        }
+        let value = if self.profile.family == family::baseline::NAME {
+            eval::simple::evaluate(&self.pos)
+        } else {
+            eval::evaluate(&self.pos, &EvalParams::from_profile(&self.profile))
+        };
+        self.say(&format!("eval {value}"));
     }
 
     fn cmd_uci(&mut self) {
@@ -530,6 +561,9 @@ impl Engine {
             ),
             "option name Seed type string default 0".to_string(),
             "option name Profile type string default <empty>".to_string(),
+            format!(
+                "option name BaseBudget type spin default {DEFAULT_BASE_BUDGET} min {BASE_BUDGET_MIN} max {BASE_BUDGET_MAX}"
+            ),
             "uciok".to_string(),
         ];
         for line in lines {
@@ -607,9 +641,26 @@ impl Engine {
                     }
                 }
             }
+            "basebudget" => match parse_int(value) {
+                Some(v) => {
+                    let clamped = v.clamp(BASE_BUDGET_MIN as i64, BASE_BUDGET_MAX as i64);
+                    if clamped != v {
+                        self.say(&format!("info string BaseBudget clamped to {clamped}"));
+                    }
+                    self.options.base_budget = clamped as u64;
+                }
+                None => {
+                    self.say("info string setoption BaseBudget: invalid value");
+                    return;
+                }
+            },
             "profile" => match Profile::load(value) {
                 Ok(profile) => match family::create(&profile.family) {
                     Some(fam) => {
+                        // Values that had to be clamped or replaced.
+                        for note in &profile.notes {
+                            self.say(&format!("info string profile: {}", sanitize(note)));
+                        }
                         self.family = fam;
                         self.profile = profile;
                     }
@@ -860,7 +911,17 @@ impl Engine {
         }
 
         self.awaiting_bestmove = true;
-        let plan = plan_go(&go, self.pos.side_to_move(), self.options.node_clock);
+        let plan = {
+            // The per-move node allowance under the node clock is the
+            // business of the family (the baseline keeps the Milestone 1
+            // rule, the league families follow the budget habit).
+            let family = &self.family;
+            let profile = &self.profile;
+            let allowance = |remaining: i64, increment: i64| {
+                family.node_allowance(profile, remaining, increment)
+            };
+            plan_go_with(&go, self.pos.side_to_move(), self.options.node_clock, &allowance)
+        };
         for note in &plan.notes {
             self.say(&format!("info string {note}"));
         }

@@ -164,6 +164,19 @@ pub fn allocate_time(remaining_ms: i64, increment_ms: i64, movestogo: Option<i64
 /// * node clock off: clock parameters that do not include the mover's own
 ///   time are read as an empty clock, which gives the minimal time budget.
 pub fn plan_go(go: &GoParams, side: Color, node_clock: bool) -> GoPlan {
+    plan_go_with(go, side, node_clock, &node_allowance)
+}
+
+/// `plan_go` with the node-clock allowance rule of the active family:
+/// `allowance(remaining, increment)` is the hard node cap of one move. It
+/// must be a pure function and must never exceed `remaining` (the result is
+/// clamped to `0..=remaining` here in any case).
+pub fn plan_go_with(
+    go: &GoParams,
+    side: Color,
+    node_clock: bool,
+    allowance: &dyn Fn(i64, i64) -> u64,
+) -> GoPlan {
     let mut notes = Vec::new();
     let (remaining, increment) = match side {
         Color::White => (go.wtime, go.winc),
@@ -192,7 +205,7 @@ pub fn plan_go(go: &GoParams, side: Color, node_clock: bool) -> GoPlan {
             movestogo: go.movestogo,
         });
         if node_clock {
-            let allowance = node_allowance(rem, increment);
+            let allowance = allowance(rem, increment).min(rem.max(0) as u64);
             node_limit = Some(match node_limit {
                 Some(n) => n.min(allowance),
                 None => allowance,

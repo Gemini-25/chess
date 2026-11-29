@@ -15,7 +15,12 @@
 //! * no floating point in move choice or reported scores, no iteration over
 //!   `HashMap`/`HashSet`;
 //! * `new_game` clears every table.
+//!
+//! Families: `baseline` (Milestone 1: plain alpha-beta on the simple
+//! evaluation; kept unchanged as a fixed point of reference) and
+//! `alphabeta` (the league's alpha-beta family, driven by the profile).
 
+pub mod alphabeta;
 pub mod baseline;
 
 use crate::limits::Limits;
@@ -61,6 +66,11 @@ impl Score {
     }
 }
 
+/// Default and bounds of the `BaseBudget` option (nodes per move).
+pub const DEFAULT_BASE_BUDGET: u64 = 20_000;
+pub const BASE_BUDGET_MIN: u64 = 100;
+pub const BASE_BUDGET_MAX: u64 = 100_000_000;
+
 /// Engine-wide options that every family receives (set through UCI).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineOptions {
@@ -73,6 +83,10 @@ pub struct EngineOptions {
     pub draw_score: i32,
     /// `Seed`: the only source of randomness a family may use.
     pub seed: u64,
+    /// `BaseBudget`: the league's base budget B in nodes per move. Budgets
+    /// themselves are owned by the match runner; families scale their
+    /// tables and the free opening-knowledge search by it.
+    pub base_budget: u64,
 }
 
 impl Default for EngineOptions {
@@ -82,6 +96,7 @@ impl Default for EngineOptions {
             node_clock: false,
             draw_score: 0,
             seed: 0,
+            base_budget: DEFAULT_BASE_BUDGET,
         }
     }
 }
@@ -160,15 +175,23 @@ pub trait Family {
     /// Searches `request.position` within `request.limits`.
     fn search(&mut self, request: &SearchRequest<'_>, monitor: &mut dyn SearchMonitor)
         -> SearchResult;
+
+    /// The hard node cap of one move under the node clock, given the mover's
+    /// remaining budget and increment. A pure function of its arguments.
+    /// The default is the Milestone 1 rule (`limits::node_allowance`).
+    fn node_allowance(&self, _profile: &Profile, remaining: i64, increment: i64) -> u64 {
+        crate::limits::node_allowance(remaining, increment)
+    }
 }
 
 /// Names of all families compiled into this binary.
-pub const FAMILY_NAMES: &[&str] = &[baseline::NAME];
+pub const FAMILY_NAMES: &[&str] = &[baseline::NAME, alphabeta::NAME];
 
 /// Creates a family by name.
 pub fn create(name: &str) -> Option<Box<dyn Family>> {
     match name {
         baseline::NAME => Some(Box::new(baseline::Baseline::new())),
+        alphabeta::NAME => Some(Box::new(alphabeta::AlphaBeta::new())),
         _ => None,
     }
 }

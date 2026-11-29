@@ -127,6 +127,7 @@ fn uci_handshake() {
             "option name DrawScore type spin default 0 min -10000 max 10000".to_string(),
             "option name Seed type string default 0".to_string(),
             "option name Profile type string default <empty>".to_string(),
+            "option name BaseBudget type spin default 20000 min 100 max 100000000".to_string(),
             "uciok".to_string(),
         ]
     );

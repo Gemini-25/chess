@@ -1,0 +1,151 @@
+# Chess Engine Championship: league configuration.
+#
+# One file holds every tunable value of the runner (spec "설정과 시드").
+# Values marked "provisional" are milestone-2 starting points; measured values
+# replace them together with a reference to the report that justifies them.
+# Multipliers are written as decimals here and converted to integer permille
+# when loaded, so that every budget is computed with integer arithmetic only.
+
+[budget]
+# B: nodes per move of the standard alpha-beta player (provisional).
+base_budget = 20000
+# Game budget = base_moves x B, plus increment x B after every own move.
+base_moves = 30
+increment = 0.5
+# A game in which one side moves this many times averages B nodes per move.
+average_moves = 60
+
+[budget.exchange_rate]
+# Budget multiplier per family (spec: 0.25 .. 4, measured in milestone 3).
+default = 1.0
+alphabeta = 1.0
+baseline = 1.0
+# Placeholders until the families exist.
+mcts = 1.0
+human = 1.0
+knowledge = 1.0
+planner = 1.0
+
+[budget.calc]
+# calc ability -> budget multiplier, geometric interpolation through
+# (1, min_mult), (neutral, 1.0), (20, max_mult).
+neutral = 10
+min_mult = 0.7
+max_mult = 1.4
+
+[budget.tournament]
+# Tournament multipliers on the game budget.
+league = 1.0
+cup = 1.0
+cup_final = 2.0
+playoff = 0.5
+allstar = 0.5
+
+[armageddon]
+# White gets the tournament budget, black this share of it; a draw counts as
+# a black win and both engines are told through DrawScore (provisional).
+black_budget = 0.75
+white_draw_score = -10000
+black_draw_score = 10000
+
+[talent]
+# Root style window per awakening stage (centipawns), written into profiles.
+style_window_cp = [20, 25, 30, 35]
+
+[talent.budget_mult.default]
+# Budget multiplier per awakening stage (spec initial values: the family pack
+# carries most of the gain; calibrated per family with
+# tools/m2_talent.py --calibrate, cap 32).
+stage1 = 1.0
+stage2 = 1.0
+stage3 = 2.0
+
+[talent.budget_mult.alphabeta]
+stage1 = 1.0
+stage2 = 1.0
+stage3 = 2.0
+
+[referee]
+profile = "profiles/test/referee.json"
+# Optional: play the referee as another family than its profile says
+# (the tests use "baseline"; the tools set it with --referee-family).
+# family = "baseline"
+# "every_move" (league), "on_demand" (verification) or "off".
+mode = "every_move"
+# Referee nodes per position = max(base_factor x B,
+#   player_factor x the larger per-move average budget of the two players).
+base_factor = 8
+player_factor = 4
+# Re-check budget = recheck_factor x the game's referee budget.
+recheck_factor = 8
+
+[adjudication]
+# Resignation: referee >= resign_referee_cp for one side and the other side's
+# own score <= -resign_own_cp, for resign_plies consecutive plies.
+resign_referee_cp = 500
+resign_own_cp = 300
+resign_plies = 10
+# Draw: after draw_after_ply plies, referee within +-draw_referee_cp and both
+# players within +-draw_own_cp for draw_plies consecutive plies.
+draw_after_ply = 80
+draw_referee_cp = 10
+draw_own_cp = 50
+draw_plies = 20
+# Longest game in plies (250 moves by each side); a draw when reached.
+max_plies = 500
+
+[events]
+# Blunder: the move is this much worse than the referee's best, unless the
+# position was already decided.
+blunder_loss_cp = 200
+blunder_decided_cp = 500
+# Sacrifice: material balance down by this many pawns between two quiet
+# points while the referee score of the sacrificing side does not drop by
+# more than the tolerance (provisional reading of "maintained").
+sacrifice_material = 2
+sacrifice_tolerance_cp = 20
+# Not a sacrifice when the referee had already priced the loss in: before the
+# sacrificing move the side's score may be at most this share (permille) of
+# the lost material below its material balance (provisional).
+sacrifice_priced_in_permille = 500
+# Reversal: one side >= advantage, then the other side >= advantage for at
+# least hold_plies consecutive plies.
+reversal_advantage_cp = 100
+reversal_hold_plies = 6
+# Scores are clamped to +-this value before the per-move loss is computed.
+accuracy_clamp_cp = 1000
+
+[openings]
+file = "data/openings-provisional.json"
+min_plies = 4
+max_plies = 8
+# A move is a candidate when its referee score is within this of the best.
+candidate_window_cp = 30
+# An opening is kept when the referee score of its final position is within this.
+keep_abs_cp = 50
+# Nodes per candidate move = child_factor x B; final check = final_factor x B.
+# Both are the referee budget of an ordinary game (8 x B): the spec picks
+# among the moves "within 0.3 pawns of the best by the referee's evaluation".
+child_factor = 8
+final_factor = 8
+
+[engine]
+path = "engine/target/release/cec-engine"
+hash_mb = 16
+# Wall-clock watchdog per move: base seconds plus nodes / min_nps.
+watchdog_base_s = 30.0
+watchdog_min_nps = 20000
+startup_timeout_s = 20.0
+command_timeout_s = 20.0
+
+[stockfish]
+path = "/usr/games/stockfish"
+hash_mb = 16
+threads = 1
+# Anchor ladder of the calibration matches (spec "기준점").
+elo_ladder = [1500, 1700, 1900, 2100, 2300]
+nodes_per_move = 200000
+
+[run]
+# Concurrent games; 0 means CPU cores - 1.
+concurrency = 0

@@ -1,6 +1,10 @@
-//! Static evaluation shared as a baseline by all families: material plus
-//! piece-square tables, integers only (no floating point anywhere, so the
-//! result is identical on every platform).
+//! The Milestone 1 evaluator: material plus piece-square tables, integers
+//! only (no floating point anywhere, so the result is identical on every
+//! platform).
+//!
+//! The `baseline` family keeps using exactly this function, so its games
+//! stay bit-identical to Milestone 1. The full evaluation (`eval::evaluate`)
+//! uses these tables as its coarsest piece-square level (positional sense 1).
 
 use crate::bitboard::bits;
 use crate::position::Position;
@@ -75,7 +79,7 @@ const QUEEN_PST: [i32; 64] = [
     -20, -10, -10,  -5,  -5, -10, -10, -20,
 ];
 #[rustfmt::skip]
-const KING_MG_PST: [i32; 64] = [
+pub(crate) const KING_MG_PST: [i32; 64] = [
     -30, -40, -40, -50, -50, -40, -40, -30,
     -30, -40, -40, -50, -50, -40, -40, -30,
     -30, -40, -40, -50, -50, -40, -40, -30,
@@ -86,7 +90,7 @@ const KING_MG_PST: [i32; 64] = [
      20,  30,  10,   0,   0,  10,  30,  20,
 ];
 #[rustfmt::skip]
-const KING_EG_PST: [i32; 64] = [
+pub(crate) const KING_EG_PST: [i32; 64] = [
     -50, -40, -30, -20, -20, -30, -40, -50,
     -30, -20, -10,   0,   0, -10, -20, -30,
     -30, -10,  20,  30,  30,  20, -10, -30,
@@ -97,7 +101,7 @@ const KING_EG_PST: [i32; 64] = [
     -50, -30, -30, -30, -30, -30, -30, -50,
 ];
 
-const PST: [&[i32; 64]; 5] = [&PAWN_PST, &KNIGHT_PST, &BISHOP_PST, &ROOK_PST, &QUEEN_PST];
+pub(crate) const PST: [&[i32; 64]; 5] = [&PAWN_PST, &KNIGHT_PST, &BISHOP_PST, &ROOK_PST, &QUEEN_PST];
 
 /// Table index of square `sq` for a piece of colour `c`.
 #[inline(always)]

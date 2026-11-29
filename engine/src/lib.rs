@@ -4,10 +4,13 @@
 //! Module map:
 //! * `types`, `bitboard`, `attacks`, `zobrist` - primitives and tables
 //! * `position`, `movegen`, `fen`, `san`, `perft` - rules and notation
-//! * `eval` - shared static evaluation (integers only)
+//! * `eval` - static evaluation (integers only): the simple Milestone 1
+//!   evaluator and the full evaluation with its parameters, endgame rules,
+//!   exchange evaluation and style affinity
 //! * `limits` - search limits and the node-budget clock
 //! * `json`, `profile` - dependency-free JSON reader and engine profiles
-//! * `family` - the interface every engine family implements (+ `baseline`)
+//! * `family` - the interface every engine family implements, the
+//!   Milestone 1 `baseline` family and the league's `alphabeta` family
 //! * `uci` - protocol front end and league extensions
 //! * `rng` - the only permitted source of randomness (seeded by `Seed`)
 
