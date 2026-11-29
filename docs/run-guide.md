@@ -4,7 +4,7 @@
 
 - 기준: 2026-11-29. 엔진 실행 파일 SHA-256 `53da1f63…`, 오프닝 모음 `data/openings-provisional.json`(871개). 모음이 바뀌면 데모 결과와 측정 시간이 조금 달라집니다.
 - 확인한 환경: 리눅스 4코어(다른 측정이 함께 돌던 장비), Python 3.13.18과 3.11.18, rustc 1.97.0.
-- "확인함"이라고 적은 것은 이 환경에서 실제로 돌려 본 것입니다. 윈도우용 `.cmd`·`.ps1` 파일과 macOS는 돌려 보지 못했습니다(12절).
+- "확인함"이라고 적은 것은 이 환경에서 실제로 돌려 본 것입니다. 윈도우용 `.cmd`·`.ps1` 은 GitHub Actions의 윈도우 장비에서 CI로 돌려 보았습니다(9절). 사람이 쓰는 윈도우 PC(더블클릭, 브라우저)와 macOS에서는 돌려 보지 못했습니다(12절).
 
 ## 0. 가장 빠른 길
 
@@ -389,7 +389,7 @@ stockfish-external  skipped   Stockfish not found at /nonexistent/stockfish; giv
 
 ### 8.3 명세의 확인 항목과 명령
 
-- 재현성의 "윈도우와 리눅스에서도 같은지": 두 장비에서 같은 커밋과 같은 오프닝 모음으로 `scripts/m2-measure.sh --steps repro` 를 돌리고, 두 `reports/m2-repro.md` 의 `전체 지문(A)` 줄을 견줍니다. 윈도우 실행 파일은 SHA-256이 달라서 그쪽에서는 `openings` 단계가 먼저 모음을 다시 확인합니다(그 파일의 `meta` 가 바뀝니다).
+- 재현성의 "윈도우와 리눅스에서도 같은지": 두 장비에서 같은 커밋과 같은 오프닝 모음으로 `scripts/m2-measure.sh --steps repro` 를 돌리고, 두 `reports/m2-repro.md` 의 `전체 지문(A)` 줄을 견줍니다. 빠른 점검 크기에서는 CI가 이미 견줍니다: 윈도우 작업이 로그에 찍은 지문 `9e45b63d…` 가 이 리눅스 장비의 빠른 점검 값과 같았고, `cec.cmd play`(시드 1, B 2,000)의 수순과 데모 4판의 결과도 리눅스와 같았습니다. 윈도우 실행 파일은 SHA-256이 달라서 그쪽에서는 `openings` 단계가 먼저 모음을 다시 확인합니다(그 파일의 `meta` 가 바뀝니다).
 - "빌드가 바뀌면 perft, 규칙 대조, 재현성, 가문당 500판 안정성을 다시 돌린다": 순서대로 `scripts/check.sh --only perft-report,rules-cases`, `scripts/m2-measure.sh --steps repro`, `.venv/bin/python tools/m2_stability.py --games 500 --jobs 3 --db data/m2/stability-500.sqlite --report reports/m2-stability-500.md` 입니다. 그 전에 예전 빌드의 `data/m2/repro.sqlite` 를 다른 이름으로 옮겨 둡니다(11절의 빌드 변경). 안정성 500판은 정식 5,000판 리포트를 덮지 않도록 다른 이름으로 씁니다.
 
 ## 9. 검사와 테스트: check
@@ -419,7 +419,7 @@ scripts/check.sh --full --keep-going   # 실패해도 끝까지
 - 로그는 단계마다 임시 폴더의 새 `cec-check-…` 폴더에 남고, 끝에 경로를 알려 줍니다(지우지 않으므로 가끔 지웁니다). `--logs 폴더` 로 바꿀 수 있습니다. perft 보고서도 이 폴더에 쓰므로 `reports/m1-perft.md` 는 바뀌지 않습니다.
 - `cargo` 는 `engine/target` 에 빌드합니다. 다른 측정이 같은 실행 파일을 쓰는 중이면, 소스를 고친 뒤 검사를 돌리는 것만으로 실행 파일이 바뀌어 그 측정이 멈춥니다(11절의 빌드 변경). 그럴 때는 `CARGO_TARGET_DIR` 을 다른 폴더로 주고 돌립니다.
 - 윈도우에서 `runner-checks` 는 `budget`, `modes`, `stockfish`, `elo`, `openings`, `tools` 구역만 돌립니다. 나머지 구역은 리눅스 전용 기능을 씁니다(11절).
-- CI(GitHub Actions의 자동 검사, `.github/workflows/ci.yml`)는 우분투와 윈도우에서 엔진 빌드, `cargo test --release`, 실행기 단위 테스트를 돌립니다. 윈도우에서 엔진과 실행기가 돈다는 근거는 지금 이것뿐입니다.
+- CI(GitHub Actions의 자동 검사, `.github/workflows/ci.yml`)는 커밋을 올릴 때마다 돕니다. 우분투와 윈도우에서 엔진 빌드, `cargo test --release`, 실행기 단위 테스트를 돌리고, 윈도우에서는 `scripts-windows` 작업이 이 가이드의 스크립트를 실제로 돌립니다: `setup.cmd`, `demo.cmd`(4판), 하위 폴더에서의 `view.cmd`, `cec.cmd play`, PowerShell 7 프롬프트의 `m2-measure.ps1 --quick --steps openings,repro,band`, Windows PowerShell 5.1과 Python 3.11의 `check.ps1 --only runner-tests`, 개발 도구까지 넣는 `setup.cmd`. 데모의 다시보기 페이지와 PGN, 빠른 측정의 리포트는 그 실행의 결과물(artifact)로 받을 수 있습니다.
 
 확인함: 위 시간은 `CARGO_TARGET_DIR` 을 빈 폴더로 주거나 새로 받은 저장소에서 잰 것입니다. 이 장비의 동시 경기 제한 때문에 `scripts/check.sh --full` 을 한 명령으로는 돌리지 않았습니다. `runner-checks` 를 뺀 전체 검사 단계는 `--jobs 2` 로 9분 5초에 통과했고, `runner-checks` 는 `determinism` 구역을 빼고 직접 돌렸습니다. 윈도우용 6구역은 리눅스에서 따로 돌려 101개가 모두 통과했습니다.
 
@@ -524,7 +524,7 @@ reused for a different job: use another run name or another database
 
 못 한 것:
 
-- 윈도우용 `.cmd`·`.ps1`: 이 장비에 PowerShell이 없어 실행해 보지 않았습니다. 윈도우 PowerShell 5.1 문법으로 썼고, 할 일은 `.sh` 와 같은 Python 파일(`scripts/cec_*.py`)이 합니다.
-- 윈도우와 macOS에서의 실행 전체, brew·winget 설치 명령, 체스 GUI 프로그램과 온라인 분석 보드, 다른 브라우저.
+- 윈도우용 `.cmd`·`.ps1` 은 이 장비에 PowerShell이 없어 GitHub Actions의 윈도우 장비에서만 돌렸습니다(9절의 CI 목록). 거기서 돌리지 않은 것: 더블클릭과 끝의 키 대기, 윈도우에서 브라우저가 열리는 것, `check.cmd --full`, `m2-measure.cmd` 정식 모드, Stockfish가 필요한 단계.
+- macOS에서의 실행 전체, brew·winget 설치 명령, 체스 GUI 프로그램과 온라인 분석 보드, Chrome 밖의 브라우저.
 - 정식 크기의 측정(시간은 8.1절의 추정입니다), 정식 모드의 오프닝 생성, 가상환경에 pip가 없을 때의 `ensurepip`·`uv` 갈래.
 - `tools/m2_runner_checks.py` 의 `determinism` 구역(동시 3판)과, 그것을 포함한 `scripts/check.sh --full` 한 번의 실행.
