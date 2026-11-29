@@ -33,6 +33,12 @@
 
 커밋할 때마다 한 항목씩 추가합니다. 버전은 `0.<마일스톤>.<순번>`이고 최신이 위에 옵니다.
 
+### v0.2.10 (2026-11-29) · 윈도우 CI 첫 결과와 시험 보강 (작업본)
+
+- v0.2.9의 `scripts-windows` 작업이 실제 윈도우(windows-latest)에서 통과했습니다. `setup.cmd`(빌드 11초, 점검 대국), `demo.cmd`(4판), 하위 폴더에서의 `view.cmd`, `cec.cmd play`, PowerShell 7 프롬프트에서 친 `m2-measure.ps1 --quick --steps openings,repro,band`(쉼표 목록 그대로), Windows PowerShell 5.1의 `check.ps1`(실행기 테스트 274개)이 모두 돌았습니다.
+- 같은 시드의 판은 리눅스와 수순이 같았습니다. `cec.cmd play`(시드 1, B 2,000)의 38수와 이벤트, 데모 4판의 결과·수 수·종료 사유가 이 장비의 리눅스 실행과 똑같았습니다.
+- 보강: 하위 폴더 단계를 `call` 로 불러 뒤의 파일 확인이 실제로 돌게 했고, 실행기 테스트를 `CEC_PYTHON` 으로 Python 3.11에 고정했습니다(그냥 두면 py 런처가 가장 새 Python 3.14를 고릅니다). 빠른 점검의 재현성 지문을 로그에 찍어 리눅스 값과 견주고, 개발 도구까지 넣는 `setup.cmd` 도 돌립니다.
+
 ### v0.2.9 (2026-11-29) · 윈도우 CI에서 실행 스크립트 시험 (결과 확인 전 작업본)
 
 - GitHub Actions에 `scripts-windows` 작업을 추가했습니다. windows-latest와 Python 3.11에서 `setup.cmd`, `demo.cmd`, 하위 폴더에서의 `view.cmd`, `cec.cmd play`, PowerShell 7 프롬프트에서 친 `m2-measure.ps1 --quick`(쉼표 목록), Windows PowerShell 5.1의 `check.ps1` 을 차례로 돌리고 다시보기 페이지와 로그를 결과물로 남깁니다.

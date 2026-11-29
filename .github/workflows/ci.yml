@@ -59,7 +59,8 @@ jobs:
         shell: cmd
         run: |
           cd data
-          ..\scripts\view.cmd --db demo\demo.sqlite --out demo\view-test.html
+          call ..\scripts\view.cmd --db demo\demo.sqlite --out demo\view-test.html
+          if errorlevel 1 exit /b 1
           if not exist demo\view-test.html exit /b 1
       - name: cec.cmd play
         shell: cmd
@@ -70,11 +71,19 @@ jobs:
           & scripts\m2-measure.ps1 --quick --out "$env:RUNNER_TEMP\m2q" --jobs 2 --steps openings,repro,band
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "$env:RUNNER_TEMP\m2q\reports\m2-band.md")) { exit 1 }
-      - name: check.ps1 under Windows PowerShell 5.1 (runner tests)
+          # The combined fingerprint of the repro A run, to compare with Linux.
+          Get-Content "$env:RUNNER_TEMP\m2q\reports\m2-repro.md" -Encoding utf8 | Select-String '\(A\): '
+      - name: check.ps1 under Windows PowerShell 5.1 on Python 3.11 (runner tests)
         shell: powershell
         run: |
+          # Without CEC_PYTHON the py launcher picks the newest Python; this
+          # step pins the minimum version through CEC_PYTHON.
+          $env:CEC_PYTHON = Join-Path $env:pythonLocation 'python.exe'
           & scripts\check.ps1 --only runner-tests
           exit $LASTEXITCODE
+      - name: setup.cmd with the development tools (.venv and python-chess)
+        shell: cmd
+        run: scripts\setup.cmd --skip-build --skip-smoke
       - name: Upload the demo replay page and logs
         if: always()
         uses: actions/upload-artifact@v4
