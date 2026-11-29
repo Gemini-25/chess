@@ -304,7 +304,7 @@ fn evaluation_speed() {
     let level1 = EvalParams::new(1, 1, &Personality::NEUTRAL, &GroupWeights::NEUTRAL);
     let mut report = Vec::new();
     for (name, params) in [
-        ("level 1 (material + piece-square)", level1),
+        ("positional 1 (ladder step 6)", level1),
         ("standard (10/10)", EvalParams::standard()),
         ("full (20/20)", EvalParams::full()),
     ] {

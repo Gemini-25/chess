@@ -424,8 +424,8 @@ def effective(profile):
         e.update({a: 20 for a in ABILITIES})
         e.update(pers)
         if flaw == "glass_mental":
-            e["mental"] = 3
-            e["tilt"] = -30
+            e["mental"] = 6
+            e["tilt"] = -60
         elif flaw == "endgame":
             e["endgame"] = 3
         elif flaw == "budget_binge":

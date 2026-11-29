@@ -299,13 +299,13 @@ mod tests {
     }
 
     #[test]
-    fn glass_mental_breaks_at_minus_thirty() {
+    fn glass_mental_breaks_at_minus_sixty() {
         let pos = middlegame();
         let limits = Limits::nodes(300);
         let glass = profile(r#""talent": {"stage": 1, "flaw": "glass_mental"}"#);
         let sound = profile(r#""talent": {"stage": 1}"#);
         let dormant = profile(r#""talent": {"stage": 0, "flaw": "glass_mental"}"#);
-        for (last, expect) in [(-29, None), (-30, Some("score")), (-200, Some("score"))] {
+        for (last, expect) in [(-59, None), (-60, Some("score")), (-200, Some("score"))] {
             let mut ab = AlphaBeta::new();
             ab.last_score = Some(last);
             let result = run(&mut ab, &glass, &pos, &limits);

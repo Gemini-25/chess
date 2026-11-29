@@ -65,8 +65,9 @@ const SAMPLE: [&str; 16] = [
 #[test]
 fn start_position_is_worth_the_move() {
     let start = Position::startpos();
-    // Level 1 does not even know that it is nice to be on move.
-    let level1 = EvalParams::new(1, 1, &Personality::NEUTRAL, &GroupWeights::NEUTRAL);
+    // Ladder step 1 does not even know that it is nice to be on move.
+    let level1 = EvalParams::new(1, 1, &Personality::NEUTRAL, &GroupWeights::NEUTRAL)
+        .with_knowledge(Knowledge::MINIMAL);
     assert_eq!(evaluate(&start, &level1), 0);
     for params in [EvalParams::standard(), EvalParams::full()] {
         let v = evaluate(&start, &params);
@@ -82,11 +83,12 @@ fn start_position_is_worth_the_move() {
 
 #[test]
 fn level_one_is_close_to_the_simple_evaluator() {
-    // Positional sense 1 uses the tables of the Milestone 1 evaluator; only
+    // Ladder step 1 uses the tables of the Milestone 1 evaluator; only
     // the rounding of the king term differs. (No endgame rule, but the full
     // grasp of the endgame half: endgame level 1 would give that up, too.)
-    let level1 =
-        EvalParams::new(1, 20, &Personality::NEUTRAL, &GroupWeights::NEUTRAL).with_endgame_rules(0);
+    let level1 = EvalParams::new(1, 20, &Personality::NEUTRAL, &GroupWeights::NEUTRAL)
+        .with_knowledge(Knowledge::MINIMAL)
+        .with_endgame_rules(0);
     for fen in SAMPLE {
         let p = pos(fen);
         let a = evaluate(&p, &level1);
@@ -135,10 +137,14 @@ fn sample_positions_are_colour_symmetric() {
 }
 
 #[test]
-fn every_positional_level_changes_some_evaluation() {
+fn every_ladder_step_changes_some_evaluation() {
+    let at = |step: u8| {
+        EvalParams::new(10, 1, &Personality::NEUTRAL, &GroupWeights::NEUTRAL)
+            .with_knowledge(Knowledge::for_level(step))
+    };
     for level in 2..=20u8 {
-        let lower = EvalParams::new(level - 1, 1, &Personality::NEUTRAL, &GroupWeights::NEUTRAL);
-        let upper = EvalParams::new(level, 1, &Personality::NEUTRAL, &GroupWeights::NEUTRAL);
+        let lower = at(level - 1);
+        let upper = at(level);
         let changed = SAMPLE.iter().filter(|fen| {
             let p = pos(fen);
             evaluate(&p, &lower) != evaluate(&p, &upper)
@@ -949,5 +955,29 @@ fn rules_are_colour_symmetric() {
             let p = only(rule);
             assert_eq!(evaluate(&pos(fen), &p), evaluate(&pos(&m), &p), "{fen} with {rule:?}");
         }
+    }
+}
+
+#[test]
+fn positional_sense_maps_onto_the_upper_ladder() {
+    use super::params::ladder_step;
+    let steps: Vec<u8> = (1..=20).map(ladder_step).collect();
+    assert_eq!(steps, [6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+    assert_eq!((ladder_step(0), ladder_step(99)), (6, 20));
+    // The standard player and the full evaluation keep their knowledge.
+    let n = (&Personality::NEUTRAL, &GroupWeights::NEUTRAL);
+    for (ability, step) in [(1u8, 6u8), (10, 10), (20, 20)] {
+        let p = EvalParams::new(ability, 10, n.0, n.1);
+        let q = EvalParams::new(ability, 10, n.0, n.1).with_knowledge(Knowledge::for_level(step));
+        for fen in SAMPLE {
+            assert_eq!(evaluate(&pos(fen), &p), evaluate(&pos(fen), &q), "ability {ability}: {fen}");
+        }
+    }
+    // Every second ability below 10 is a new step.
+    for ability in [2u8, 4, 6, 8] {
+        let lower = EvalParams::new(ability, 1, n.0, n.1);
+        let upper = EvalParams::new(ability + 1, 1, n.0, n.1);
+        let changed = SAMPLE.iter().filter(|fen| evaluate(&pos(fen), &lower) != evaluate(&pos(fen), &upper));
+        assert!(changed.count() >= 2, "ability {} changes too few sample positions", ability + 1);
     }
 }

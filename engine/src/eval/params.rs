@@ -165,6 +165,30 @@ impl Default for GroupWeights {
     }
 }
 
+/// Step of the knowledge ladder (`Knowledge::for_level`) that the ability
+/// "positional sense" (1..=20) turns into.
+///
+/// The first steps of the ladder carry too much strength: positional sense
+/// 20 against a player on step 1 measured +288..+325 Elo, against a ceiling
+/// of 250 for one ability. Abilities 1..=10 therefore use ladder steps 6..=10,
+/// two abilities per step (1-2: 6, 3-4: 7, 5-6: 8, 7-8: 9, 9-10: 10), and
+/// abilities 10..=20 use steps 10..=20 one to one. The standard player (10)
+/// and the full evaluation (20) keep their knowledge.
+pub const fn ladder_step(positional: u8) -> u8 {
+    let p = if positional < 1 {
+        1
+    } else if positional > 20 {
+        20
+    } else {
+        positional
+    };
+    if p >= 10 {
+        p
+    } else {
+        6 + (p - 1) / 2
+    }
+}
+
 /// Which evaluation knowledge is switched on, and how precise it is.
 ///
 /// This is what the ability "positional sense" (1..=20) turns into. Level 1
@@ -439,7 +463,7 @@ impl EvalParams {
     /// Builds the parameters of a player.
     ///
     /// * `positional` (1..=20): how much evaluation knowledge is switched on
-    ///   (see `Knowledge`);
+    ///   (step `ladder_step(positional)` of `Knowledge::for_level`);
     /// * `endgame` (1..=20): how many of the 20 endgame rules are known (see
     ///   `endgame::Rule`); level 1 knows none, level 20 all. Below level 10
     ///   it also limits how much of the endgame half of the evaluation is
@@ -459,7 +483,7 @@ impl EvalParams {
         let endgame = endgame.clamp(1, 20);
         let personality = personality.clamped();
         let group_permille = group_permille.clamped();
-        let know = Knowledge::for_level(positional);
+        let know = Knowledge::for_level(ladder_step(positional));
         let own = personality_factors(&personality);
         let opponent = opponent_factors(&personality);
         let mut weight = [0i32; NUM_GROUPS];

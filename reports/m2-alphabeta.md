@@ -104,7 +104,7 @@ docs/engine-interface.md     실행기가 기준으로 삼는 문서
 | 항목 | 엔진에서 하는 일 | 확인한 테스트 |
 |---|---|---|
 | 1차 이상 각성 | 능력치가 모두 20처럼 동작. 후보 폭이 차수에 따라 25, 30, 35센티폰 | 능력치 3에 1차 각성(후보 폭 20)인 프로필과 능력치 20인 프로필이 24수 동안 같은 출력 |
-| `glass_mental` | 멘탈 3, 직전 자기 평가 −30센티폰 이하에서 흔들림 | 평가를 알기 전에는 약점 없는 각성 선수와 같은 출력, 그 뒤에는 `tilt=score`가 붙고 출력이 달라짐 |
+| `glass_mental` | 멘탈 3, 직전 자기 평가 −30센티폰 이하에서 흔들림 (v0.2.1에서 멘탈 6, −60센티폰으로 완화) | 평가를 알기 전에는 약점 없는 각성 선수와 같은 출력, 그 뒤에는 `tilt=score`가 붙고 출력이 달라짐 |
 | `endgame` | 엔드게임 지식 3 (규칙 2개) | 룩 엔드게임의 `eval`과 탐색이 달라지고 중반은 같음. 차수 0이면 아무 일도 없음 |
 | `budget_binge` | 예산 습관 −200 (남은 예산의 1/15) | 습관 +200으로 적힌 프로필이 약점 때문에 1/15을 씀. 차수 0이면 1/45 |
 | `pack_level` | 가문 팩 세기 | 5절 |
@@ -189,7 +189,7 @@ docs/engine-interface.md     실행기가 기준으로 삼는 문서
 | 후보 탐색을 하는 구간 | 예산의 1/4까지 | `search.rs` `STYLE_PASS_BUDGET_DIVISOR` |
 | 성향의 평가 가중치 폭 | 축 1.00당 25% (물질 집착의 위치 묶음은 12.5%, 6%) | `eval/params.rs` `AGGRESSION`, `MATERIALISM`, `STRUCTURE` |
 | 적합도 점수 | 체크 50, 킹 주변 12 등 | `eval/style.rs` |
-| 유리 멘탈의 기준과 멘탈 | −30센티폰, 3 | `profile.rs` `GLASS_TILT_THRESHOLD_CP`, `FLAW_MENTAL_LEVEL` |
+| 유리 멘탈의 기준과 멘탈 | −60센티폰, 6 (이 보고서의 측정은 −30센티폰, 3) | `profile.rs` `GLASS_TILT_THRESHOLD_CP`, `FLAW_MENTAL_LEVEL` |
 | 종반 약점의 엔드게임 지식 | 3 | `eval/params.rs` `FLAW_ENDGAME_LEVEL` |
 | 예산 폭식의 습관 | −200 | `profile.rs` `FLAW_BUDGET_HABIT` |
 | 팩 단계별 기능 | 5절의 표 | `params.rs` `PackFeatures::LEVEL_1..3` |

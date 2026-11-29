@@ -58,9 +58,9 @@ pub const STYLE_WINDOW_BY_STAGE_CP: [i32; 4] = [20, 25, 30, 35];
 /// Own score (centipawns) at or below which a player loses composure.
 pub const TILT_THRESHOLD_CP: i32 = -150;
 /// The same threshold for an awakened talent with the flaw `glass_mental`.
-pub const GLASS_TILT_THRESHOLD_CP: i32 = -30;
+pub const GLASS_TILT_THRESHOLD_CP: i32 = -60;
 /// Mental level of an awakened talent with the flaw `glass_mental`.
-pub const FLAW_MENTAL_LEVEL: u8 = 3;
+pub const FLAW_MENTAL_LEVEL: u8 = 6;
 /// Budget habit (hundredths) of an awakened talent with `budget_binge`.
 pub const FLAW_BUDGET_HABIT: i32 = -200;
 
