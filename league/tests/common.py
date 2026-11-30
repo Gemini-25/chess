@@ -85,9 +85,11 @@ class TempDirTestCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="cec-test-")
         self.tmp = self._tmp.name
-
-    def tearDown(self):
-        self._tmp.cleanup()
+        # Registered first, so it runs last: cleanups run after tearDown in
+        # reverse order, and a test's own cleanups (a writer thread, a
+        # read-only connection) must close their files before the folder is
+        # removed. Windows cannot delete a file that is still open.
+        self.addCleanup(self._tmp.cleanup)
 
     def path(self, name):
         return os.path.join(self.tmp, name)

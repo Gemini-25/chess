@@ -31,7 +31,13 @@ def make_league(db_path, variant="quick", build=BUILD, config=None, new=False):
     """(writer, source, warnings) of an exhibition league in `db_path`."""
     config = config or Config.load()
     writer = Writer(db_path, upgrade=True).start()
-    source, warnings = exhibition.open_league(writer, config, build, variant, new=new)
+    try:
+        source, warnings = exhibition.open_league(writer, config, build, variant, new=new)
+    except BaseException:
+        # A refused league must not leave the writer (and its open file)
+        # behind: Windows cannot remove the test folder while it is open.
+        writer.close()
+        raise
     return writer, source, warnings
 
 
