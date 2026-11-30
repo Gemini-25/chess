@@ -195,3 +195,35 @@ nodes_per_move = 200000
 [run]
 # Concurrent games; 0 means CPU cores - 1.
 concurrency = 0
+
+[screen]
+# The spectator (docs/m5-spectator.md section 14). Not an identity section:
+# changing these values never changes a game.
+# Where the spectator server listens. 0.0.0.0: phones on the same Wi-Fi can open it.
+host = "0.0.0.0"
+port = 8765
+# Address shown in the QR code when the detected one is wrong (empty: detect).
+public_host = ""
+# The control password is not set here (this file is in git): put
+#   [screen]
+#   password = "..."
+# in config/screen-local.toml (ignored by git). No password: control from this PC only.
+# Pause between moves in the watch mode (spec: 1 to 3 seconds; design 6.3).
+move_pause_min_s = 1.0
+move_pause_max_s = 3.0
+move_pause_base_s = 1.2
+move_pause_per_change_s = 0.4
+move_pause_per_line_s = 0.15
+round_intro_s = 10
+pregame_s = 6
+postgame_s = 8
+round_outro_s = 15
+# The short round end after "다음 라운드로".
+skip_outro_s = 5
+
+[screen.director]
+# Rating closeness tiers (Elo gap below each value) and swing tiers (centipawns).
+rating_gaps = [50, 100, 200]
+swing_cp = [150, 300]
+swing_plies = 16
+min_dwell_s = 45

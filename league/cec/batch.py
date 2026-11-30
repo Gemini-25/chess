@@ -15,6 +15,10 @@ completion order.
 import collections
 import concurrent.futures
 import multiprocessing
+import os
+import signal
+import sys
+import threading
 import time
 import traceback
 
@@ -31,12 +35,68 @@ def job_seed(run_seed, purpose, index):
     return derive_seed(run_seed, purpose, index)
 
 
+class Cancelled(Exception):
+    """The pool's cancel signal stopped a game between two moves."""
+
+
+# Set in pool workers by `_worker_init`: the pool's cancel signal.
+_CANCEL = None
+
+
+def lower_priority():
+    """Lowers the priority of this process (and of the engines it starts,
+    which inherit it). Games are decided by node counts only, so this never
+    changes a record; the screens and the server get the CPU first."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            below_normal = 0x00004000
+            kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), below_normal)
+        except (AttributeError, OSError):
+            pass
+    elif hasattr(os, "nice"):
+        try:
+            os.nice(5)
+        except OSError:
+            pass
+
+
+def _worker_init(cancel_event, low_priority):
+    """Initializer of pool workers.
+
+    - `watch_parent`: a worker whose parent died stops its engines and ends.
+    - Ctrl+C is ignored: on Windows a console Ctrl+C reaches every process of
+      the console, on Linux the whole foreground process group (the engines
+      inherit the ignored signal). The parent decides, and stops the games
+      through the cancel signal instead.
+    - The cancel signal is checked after every move (`_check_cancel`).
+    """
+    watch_parent()
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except (ValueError, OSError):
+        pass
+    global _CANCEL
+    _CANCEL = cancel_event
+    if low_priority:
+        lower_priority()
+
+
+def _check_cancel(record):
+    if _CANCEL is not None and _CANCEL.is_set():
+        raise Cancelled("the pool was asked to stop")
+
+
 def _play_job(job, config, build, allow_build_change=False):
     """Worker entry point: never raises, always returns a small dict.
 
     The engine binary is hashed before and after the game: a game played
     while the binary was being replaced is not stored under the wrong build
     hash but reported as a failure (and played again on the next run).
+    In a pool worker the cancel signal is checked after every move; a
+    cancelled game closes its engines and reports kind "cancelled".
     """
     job_id = str(job.get("job_id", "game")) if isinstance(job, dict) else "game"
     try:
@@ -51,7 +111,7 @@ def _play_job(job, config, build, allow_build_change=False):
                     f"{build['binary_sha256'][:12]}...",
                 }
             build = engine_build_info(config.engine_path, config.root)
-        result = play_game(job, config, build)
+        result = play_game(job, config, build, on_move=_check_cancel if _CANCEL is not None else None)
         if file_sha256(config.engine_path) != build["binary_sha256"]:
             return {
                 "ok": False,
@@ -64,8 +124,164 @@ def _play_job(job, config, build, allow_build_change=False):
         return {"ok": False, "job_id": job_id, "kind": "config", "detail": str(exc)}
     except GameAborted as exc:
         return {"ok": False, "job_id": job_id, "kind": "aborted", "detail": str(exc)}
+    except Cancelled as exc:
+        return {"ok": False, "job_id": job_id, "kind": "cancelled", "detail": str(exc)}
     except Exception:  # noqa: BLE001 - a worker must report, not die
         return {"ok": False, "job_id": job_id, "kind": "exception", "detail": traceback.format_exc()}
+
+
+class PoolBroken(ConfigError):
+    """The worker pool broke too often in a short time."""
+
+
+class JobPool:
+    """A spawn process pool that plays jobs (`_play_job`).
+
+    - `submit(job)` queues a job; `poll(timeout)` returns the finished ones
+      as (job, outcome) pairs, outcome being the worker dict.
+    - When a worker process dies the executor breaks (`BrokenProcessPool`):
+      the pool is made again and the jobs that were in it are submitted again
+      (same seed, same game). Three breaks within ten minutes raise
+      `PoolBroken`.
+    - `cancel()` sets the cancel signal: running games stop after their
+      current move and report kind "cancelled".
+    - `on_done` (optional) is called from a pool thread whenever a job
+      finishes (a wake-up hook; it must not block).
+    """
+
+    BREAK_LIMIT = 3
+    BREAK_WINDOW_S = 600.0
+
+    def __init__(self, workers, config, build, allow_build_change=False, low_priority=True, on_done=None):
+        self.workers = max(1, int(workers))
+        self.config = config
+        self.build = build
+        self.allow_build_change = allow_build_change
+        self.low_priority = low_priority
+        self.on_done = on_done
+        self.context = multiprocessing.get_context("spawn")
+        self.cancel_event = self.context.Event()
+        self.executor = None
+        self.active = {}
+        self.breaks = collections.deque()
+        self.rebuilds = 0  # every break, for the reports (never trimmed)
+        self.closed = False
+        self._lock = threading.Lock()
+
+    def _make(self):
+        self.executor = concurrent.futures.ProcessPoolExecutor(
+            max_workers=self.workers,
+            mp_context=self.context,
+            initializer=_worker_init,
+            initargs=(self.cancel_event, self.low_priority),
+        )
+
+    def _notify(self, _future):
+        if self.on_done is not None:
+            try:
+                self.on_done()
+            except Exception:  # noqa: BLE001 - a wake-up hook must not break the pool
+                pass
+
+    def submit(self, job):
+        if self.closed:
+            raise RuntimeError("the pool is closed")
+        if self.executor is None:
+            self._make()
+        future = self.executor.submit(_play_job, job, self.config, self.build, self.allow_build_change)
+        with self._lock:
+            self.active[future] = job
+        future.add_done_callback(self._notify)
+        return future
+
+    @property
+    def in_flight(self):
+        with self._lock:
+            return len(self.active)
+
+    def running_jobs(self):
+        with self._lock:
+            return list(self.active.values())
+
+    def poll(self, timeout=0.0):
+        """Finished jobs as (job, outcome) pairs; waits up to `timeout`
+        seconds for the first one (None: until one finishes)."""
+        with self._lock:
+            futures = list(self.active)
+        if not futures:
+            return []
+        done, _ = concurrent.futures.wait(
+            futures, timeout=timeout, return_when=concurrent.futures.FIRST_COMPLETED
+        )
+        out = []
+        broken = False
+        for future in done:
+            with self._lock:
+                job = self.active.pop(future, None)
+            if job is None:
+                continue
+            try:
+                outcome = future.result()
+            except concurrent.futures.process.BrokenProcessPool:
+                broken = True
+                with self._lock:
+                    self.active[future] = job
+                continue
+            except concurrent.futures.CancelledError:
+                continue
+            out.append((job, outcome))
+        if broken:
+            self._rebuild()
+        return out
+
+    def _rebuild(self):
+        now = time.monotonic()
+        self.breaks.append(now)
+        self.rebuilds += 1
+        while self.breaks and now - self.breaks[0] > self.BREAK_WINDOW_S:
+            self.breaks.popleft()
+        with self._lock:
+            jobs = list(self.active.values())
+            self.active.clear()
+        old = self.executor
+        self.executor = None
+        if old is not None:
+            old.shutdown(wait=False, cancel_futures=True)
+        if len(self.breaks) >= self.BREAK_LIMIT:
+            self.closed = True
+            raise PoolBroken(
+                f"the worker processes died {len(self.breaks)} times within "
+                f"{int(self.BREAK_WINDOW_S // 60)} minutes; computing stopped"
+            )
+        for job in jobs:
+            self.submit(job)
+
+    def reopen(self):
+        """After `PoolBroken`: computing may start again (the "다시 시도"
+        button); the break count starts from zero."""
+        if self.cancel_event.is_set():
+            return False
+        self.breaks.clear()
+        self.closed = False
+        return True
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def close(self, cancel=False, wait=True):
+        """Stops the pool. With `cancel` the running games stop after their
+        current move; with `wait=False` nothing is waited for."""
+        self.closed = True
+        if cancel:
+            self.cancel_event.set()
+        with self._lock:
+            futures = list(self.active)
+            self.active.clear()
+        for future in futures:
+            future.cancel()
+        if self.executor is not None:
+            self.executor.shutdown(wait=wait, cancel_futures=True)
+            self.executor = None
 
 
 def check_jobs(jobs):
@@ -182,26 +398,19 @@ def run_batch(
             while pending and not too_many_failures():
                 handle(_play_job(pending.popleft(), config, build, allow_build_change))
         elif pending:
-            context = multiprocessing.get_context("spawn")
-            executor = concurrent.futures.ProcessPoolExecutor(
-                max_workers=workers, mp_context=context, initializer=watch_parent
-            )
-            active = set()
+            pool = JobPool(workers, config, build, allow_build_change)
+            finished_cleanly = False
             try:
-                while (pending or active) and not too_many_failures():
-                    while pending and len(active) < workers * 2:
-                        active.add(
-                            executor.submit(_play_job, pending.popleft(), config, build, allow_build_change)
-                        )
-                    finished, active = concurrent.futures.wait(
-                        active, return_when=concurrent.futures.FIRST_COMPLETED
-                    )
-                    for future in finished:
-                        handle(future.result())
+                while (pending or pool.in_flight) and not too_many_failures():
+                    while pending and pool.in_flight < workers * 2:
+                        pool.submit(pending.popleft())
+                    for _job, outcome in pool.poll(timeout=None):
+                        handle(outcome)
+                finished_cleanly = True
             finally:
-                for future in active:
-                    future.cancel()
-                executor.shutdown(wait=True, cancel_futures=True)
+                # Interrupted (Ctrl+C, an error): the running games stop
+                # after their current move instead of being played out.
+                pool.close(cancel=not finished_cleanly, wait=True)
         if pending:
             summary["stopped_early"] = True
 

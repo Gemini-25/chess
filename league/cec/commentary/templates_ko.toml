@@ -1,0 +1,492 @@
+# Commentary templates (screen text, Korean). docs/m5-spectator.md 12.3, 12.4.
+#
+# Every kind is an array of tables: `id` (unique), `text`, optional `tags`.
+# Placeholders: {name} is the value, {name:이} adds the matching particle
+# (이/가, 은/는, 을/를, 와/과, 으로/로). Names: mover, opponent, winner,
+# loser, white, black, leader, family, trait, style, loss, material, swing,
+# lead, plan, old_plan, target, best, san, move_no, remaining_pct, elo_gap,
+# stage, ending, mate_in. A template is used only when all its placeholders have a
+# value and all its tags match; templates with more matching tags win, then
+# templates with {style}. Within one game a template is never used twice.
+#
+# Tags: <role>.<style> (aggressive, cautious, materialist, gambler, closed,
+# open, trader, complicator, contempt, saver, spender), <role>.family.<name>,
+# <role>.awakened, phase.endgame, lead.big, result.win, result.draw, mate (a
+# blunder into a forced mate).
+# Roles: mover, opponent, winner, loser, white, black.
+
+# -- events --------------------------------------------------------------------
+
+[[blunder]]
+id = "blunder.01"
+text = "{mover:이} 큰 실수를 했습니다. 심판 기준으로 {loss}폰을 잃었습니다."
+
+[[blunder]]
+id = "blunder.02"
+text = "{move_no} {san}, {mover}의 실수입니다. 심판이 본 손실은 {loss}폰입니다."
+
+[[blunder]]
+id = "blunder.03"
+text = "심판은 {best:을} 원했지만 {mover:은} {san:을} 두었습니다. {loss}폰 손해입니다."
+
+[[blunder]]
+id = "blunder.04"
+text = "{opponent:이} 반길 수입니다. {mover:이} {san:으로} {loss}폰을 내주었습니다."
+
+[[blunder]]
+id = "blunder.05"
+text = "{mover}의 {san}, 이 수 하나로 판이 {loss}폰 기울었습니다."
+
+[[blunder]]
+id = "blunder.06"
+text = "{mover:이} 흔들립니다. 더 나은 수가 있었는데 {loss}폰을 잃는 길을 골랐습니다."
+
+[[blunder]]
+id = "blunder.07"
+text = "{style} {mover:이} 이번에는 계산을 놓쳤습니다. {loss}폰 손해입니다."
+
+[[blunder]]
+id = "blunder.08"
+text = "{style} {mover}에게 아쉬운 순간입니다. {san:은} {loss}폰짜리 실수였습니다."
+
+[[blunder]]
+id = "blunder.09"
+text = "{style} {mover}도 실수를 피하지 못했습니다. 심판 평가가 {loss}폰 나빠졌습니다."
+
+[[blunder]]
+id = "blunder.10"
+text = "{move_no}에 {mover:이} 미끄러졌습니다. {opponent}에게 {loss}폰을 선물했습니다."
+
+[[blunder]]
+id = "blunder.aggr.01"
+tags = ["mover.aggressive"]
+text = "공격에 몰두하던 {mover:이} 수비를 놓쳤습니다. {loss}폰 손해입니다."
+
+[[blunder]]
+id = "blunder.end.01"
+tags = ["phase.endgame"]
+text = "엔드게임에서 {mover:이} 길을 잘못 들었습니다. {loss}폰이 날아갔습니다."
+
+# A blunder into a forced mate (tag `mate`): the referee sees a mate, so
+# there is no pawn count ({loss} is empty for these).
+[[blunder]]
+id = "blunder.mate.01"
+tags = ["mate"]
+text = "{mover:이} 치명적인 실수를 했습니다. 심판은 이제 {opponent}의 메이트를 봅니다."
+
+[[blunder]]
+id = "blunder.mate.02"
+tags = ["mate"]
+text = "{san}, {mover}에게 돌이킬 수 없는 수입니다. {opponent}에게 메이트 길이 열렸습니다."
+
+[[blunder]]
+id = "blunder.mate.03"
+tags = ["mate"]
+text = "{mover:이} {san:으로} 킹을 지키지 못했습니다. 심판 기준으로 {mate_in}수 안에 메이트입니다."
+
+[[blunder]]
+id = "blunder.mate.04"
+tags = ["mate"]
+text = "{style} {mover:이} 무너집니다. {san} 뒤로 {opponent:이} 메이트를 노립니다."
+
+[[sacrifice]]
+id = "sacrifice.01"
+text = "{mover:이} 기물 {material}폰어치를 내주었습니다. 심판은 이 희생을 괜찮다고 봅니다."
+
+[[sacrifice]]
+id = "sacrifice.02"
+text = "희생입니다. {mover:은} 기물을 덜 가진 채로 판을 끌고 갑니다."
+
+[[sacrifice]]
+id = "sacrifice.03"
+text = "{mover:이} {material}폰을 버리고 활동성을 샀습니다. 평가는 그대로입니다."
+
+[[sacrifice]]
+id = "sacrifice.04"
+text = "{opponent:이} 기물을 더 가졌지만 판은 {mover} 쪽입니다. 희생이 통했습니다."
+
+[[sacrifice]]
+id = "sacrifice.05"
+text = "{style} {mover:이} 과감하게 기물을 던졌습니다."
+
+[[sacrifice]]
+id = "sacrifice.06"
+text = "{style} {mover}다운 희생입니다. 기물 {material}폰을 내주고도 밀리지 않습니다."
+
+[[sacrifice]]
+id = "sacrifice.07"
+text = "{style} {mover:이} 계산된 희생을 보여 주었습니다."
+
+[[sacrifice]]
+id = "sacrifice.08"
+text = "{move_no} {san}에서 시작된 희생, 기물이 돌아오지 않았지만 {mover:은} 버팁니다."
+
+[[sacrifice]]
+id = "sacrifice.gamb.01"
+tags = ["mover.gambler"]
+text = "기물을 아끼지 않는 {mover:이} 또 기물을 내주었습니다. 이번에도 판은 괜찮습니다."
+
+[[sacrifice]]
+id = "sacrifice.aggr.01"
+tags = ["mover.aggressive"]
+text = "공격을 위해서라면 기물도 아깝지 않습니다. {mover}의 희생입니다."
+
+[[reversal]]
+id = "reversal.01"
+text = "역전입니다. {opponent} 쪽이던 판이 이제 {mover} 쪽으로 넘어왔습니다."
+
+[[reversal]]
+id = "reversal.02"
+text = "판이 뒤집혔습니다. {mover:이} {swing}폰의 흐름을 바꿔 놓았습니다."
+
+[[reversal]]
+id = "reversal.03"
+text = "{opponent:이} 앞서던 판을 {mover:이} 뒤집었습니다. 지금은 {lead}폰 앞섭니다."
+
+[[reversal]]
+id = "reversal.04"
+text = "몇 수 사이에 형세가 바뀌었습니다. 이제 {mover:이} 유리합니다."
+
+[[reversal]]
+id = "reversal.05"
+text = "{style} {mover:이} 불리하던 판을 되살렸습니다."
+
+[[reversal]]
+id = "reversal.06"
+text = "{style} {mover:이} 끈질기게 버틴 끝에 판을 뒤집었습니다."
+
+[[reversal]]
+id = "reversal.07"
+text = "{style} {mover}의 역전입니다. 심판 평가가 {swing}폰 움직였습니다."
+
+[[reversal]]
+id = "reversal.08"
+text = "{opponent:은} 앞선 판을 지키지 못했습니다. 흐름은 {mover}에게 갔습니다."
+
+[[reversal]]
+id = "reversal.big.01"
+tags = ["lead.big"]
+text = "완전히 뒤집혔습니다. {mover:이} 이제 {lead}폰이나 앞섭니다."
+
+[[brilliancy]]
+id = "brilliancy.01"
+text = "묘수입니다. 심판은 {mover}의 {san:을} 실수로 봤지만 다시 보니 손해가 아니었습니다."
+
+[[brilliancy]]
+id = "brilliancy.02"
+text = "{mover}의 {san}, 처음에는 실수처럼 보였지만 깊이 보면 좋은 수입니다."
+
+[[brilliancy]]
+id = "brilliancy.03"
+text = "심판도 한 번 속은 수입니다. {mover:이} 더 멀리 내다봤습니다."
+
+[[brilliancy]]
+id = "brilliancy.04"
+text = "{style} {mover:이} 보기 드문 묘수를 두었습니다."
+
+[[brilliancy]]
+id = "brilliancy.05"
+text = "{style} {mover}의 {san}, 재확인에서 오히려 좋은 수로 드러났습니다."
+
+[[brilliancy]]
+id = "brilliancy.06"
+text = "{style} {mover:이} 심판의 눈을 넘어서는 수를 찾았습니다."
+
+[[dream]]
+id = "dream.01"
+text = "동상이몽입니다. {white:와} {black} 모두 자기가 1폰 넘게 유리하다고 봅니다."
+
+[[dream]]
+id = "dream.02"
+text = "두 선수의 생각이 정반대입니다. {white}도 {black}도 자기 쪽이 좋다고 믿습니다."
+
+[[dream]]
+id = "dream.03"
+text = "{white:은} 백이 낫다고, {black:은} 흑이 낫다고 봅니다. 누가 맞을까요?"
+
+[[dream]]
+id = "dream.04"
+text = "{style} {mover:은} 자기가 앞선다고 확신합니다. 상대도 똑같이 생각합니다."
+
+[[dream]]
+id = "dream.05"
+text = "{style} {mover}의 평가와 상대의 평가가 크게 엇갈립니다."
+
+[[dream]]
+id = "dream.06"
+text = "{style} {mover:와} {opponent}, 서로 다른 판을 보고 있습니다."
+
+[[budget_crisis]]
+id = "budget.01"
+text = "{mover}의 예산이 기본분의 {remaining_pct}만 남았습니다. 예산 위기입니다."
+
+[[budget_crisis]]
+id = "budget.02"
+text = "{mover:이} 예산 위기에 들어섰습니다. 이제부터는 아껴 읽어야 합니다."
+
+[[budget_crisis]]
+id = "budget.03"
+text = "{move_no}, {mover}의 남은 예산이 {remaining_pct}입니다. 깊이 읽기 어려워집니다."
+
+[[budget_crisis]]
+id = "budget.04"
+text = "{style} {mover:이} 예산을 많이 썼습니다. 남은 예산은 {remaining_pct}입니다."
+
+[[budget_crisis]]
+id = "budget.05"
+text = "{style} {mover}에게 예산 경고등이 켜졌습니다."
+
+[[budget_crisis]]
+id = "budget.06"
+text = "{style} {mover:이} 예산 바닥을 보기 시작했습니다."
+
+[[budget_crisis]]
+id = "budget.spend.01"
+tags = ["mover.spender"]
+text = "일찍 예산을 쓰는 {mover}답게 벌써 {remaining_pct}만 남았습니다."
+
+[[plan_change]]
+id = "plan.01"
+text = "{mover:이} 계획을 바꿉니다. {old_plan}에서 {plan:으로} 갑니다."
+
+[[plan_change]]
+id = "plan.02"
+text = "{mover:은} {old_plan:을} 접고 {plan:으로} 방향을 틀었습니다."
+
+[[plan_change]]
+id = "plan.03"
+text = "새 계획은 {plan}, 목표는 {target}입니다. {mover:이} 판을 다시 읽었습니다."
+
+[[plan_change]]
+id = "plan.04"
+text = "{old_plan:은} 여기까지입니다. {mover:이} {plan:을} 꺼내 들었습니다."
+
+[[plan_change]]
+id = "plan.05"
+text = "{mover}의 머릿속 지도가 바뀌었습니다. 이제 {plan}입니다."
+
+[[plan_change]]
+id = "plan.06"
+text = "{mover:이} {target:을} 새 목표로 잡았습니다. 계획은 {plan}입니다."
+
+[[plan_change]]
+id = "plan.07"
+text = "판이 바뀌자 {mover}의 계획도 바뀝니다. {old_plan} 대신 {plan}입니다."
+
+[[plan_change]]
+id = "plan.08"
+text = "{style} {mover:이} {plan:으로} 계획을 고쳐 잡았습니다."
+
+[[plan_change]]
+id = "plan.09"
+text = "{style} {mover}의 다음 그림은 {plan}입니다."
+
+[[plan_change]]
+id = "plan.10"
+text = "{style} {mover:이} {old_plan:을} 내려놓았습니다. 이제 {plan}입니다."
+
+[[plan_change]]
+id = "plan.11"
+text = "{move_no}, {mover:은} 계획을 {plan:으로} 바꿨습니다."
+
+[[upset]]
+id = "upset.01"
+text = "이변입니다. 레이팅이 {elo_gap}점 낮은 {winner:이} {loser:을} 꺾었습니다."
+
+[[upset]]
+id = "upset.02"
+text = "{winner:이} 예상을 뒤엎었습니다. {loser}보다 {elo_gap}점 낮은 레이팅으로 거둔 승리입니다."
+
+[[upset]]
+id = "upset.03"
+text = "누가 이 결과를 예상했을까요? {winner:이} {loser:을} 잡았습니다."
+
+[[upset]]
+id = "upset.04"
+text = "{style} {winner:이} 레이팅 차이를 이겨 냈습니다."
+
+[[upset]]
+id = "upset.05"
+text = "{style} {winner}의 반란입니다. {loser:이} {elo_gap}점 높은 상대였습니다."
+
+[[upset]]
+id = "upset.06"
+text = "{style} {winner:이} 큰 산을 넘었습니다. 오늘의 이변입니다."
+
+[[giant_kill]]
+id = "giant.01"
+text = "거인 사냥입니다. {winner:이} 각성한 {loser:을} 이겼습니다."
+
+[[giant_kill]]
+id = "giant.02"
+text = "각성 선수도 질 수 있습니다. {winner:이} {loser:을} 쓰러뜨렸습니다."
+
+[[giant_kill]]
+id = "giant.03"
+text = "{loser}의 각성 {stage}차도 {winner:을} 막지 못했습니다."
+
+[[giant_kill]]
+id = "giant.04"
+text = "{style} {winner:이} 각성 선수를 잡았습니다. 거인 사냥입니다."
+
+[[giant_kill]]
+id = "giant.05"
+text = "{style} {winner}에게 오늘 상대의 각성은 문제가 아니었습니다."
+
+[[giant_kill]]
+id = "giant.06"
+text = "{style} {winner:이} 거인을 넘어뜨렸습니다."
+
+[[rival_meet]]
+id = "rival.01"
+text = "맞수 대결입니다. 각성한 {white:와} {black:이} 만났습니다."
+
+[[rival_meet]]
+id = "rival.02"
+text = "각성 선수끼리의 판입니다. {white} 대 {black}, 눈을 뗄 수 없습니다."
+
+[[rival_meet]]
+id = "rival.03"
+text = "{white:와} {black}, 둘 다 각성 상태입니다. 오늘의 맞수 대결입니다."
+
+[[rival_meet]]
+id = "rival.04"
+text = "{style} {white:이} 같은 각성 선수 {black:을} 맞이합니다."
+
+[[rival_meet]]
+id = "rival.05"
+text = "{style} {white}, 상대는 역시 각성한 {black}입니다."
+
+[[rival_meet]]
+id = "rival.06"
+text = "{style} {white:와} 각성 선수 {black}의 맞수 대결이 시작됩니다."
+
+[[succession]]
+id = "succession.01"
+text = "세대교체입니다. {winner:이} 처음으로 {loser:을} 이겼습니다."
+
+[[succession]]
+id = "succession.02"
+text = "먼저 각성했던 {loser:을} {winner:이} 마침내 넘어섰습니다."
+
+[[succession]]
+id = "succession.03"
+text = "{style} {winner:이} 선배 각성자 {loser}에게 첫 승을 거뒀습니다."
+
+[[succession]]
+id = "succession.04"
+text = "{style} {winner}의 시대가 오는 것일까요? {loser:을} 처음 꺾었습니다."
+
+[[succession]]
+id = "succession.05"
+text = "{style} {winner:이} {loser}의 자리를 넘보기 시작했습니다."
+
+# -- progress lines ----------------------------------------------------------------
+
+[[game_start]]
+id = "start.01"
+text = "{white:와} {black}의 판이 시작됩니다."
+
+[[game_start]]
+id = "start.02"
+text = "백은 {white}, 흑은 {black}입니다."
+
+[[game_start]]
+id = "start.03"
+text = "{style} {white:이} 백을 잡고 {black:을} 상대합니다."
+
+[[game_start]]
+id = "start.04"
+text = "{white} 대 {black}, 첫 수를 기다립니다."
+
+[[book_end]]
+id = "book.01"
+text = "{mover}의 오프닝 지식이 끝났습니다. 이제 스스로 읽습니다."
+
+[[book_end]]
+id = "book.02"
+text = "{mover:이} 외워 둔 수순을 벗어났습니다."
+
+[[book_end]]
+id = "book.03"
+text = "{style} {mover:이} 이제부터 자기 힘으로 둡니다."
+
+[[book_end]]
+id = "book.04"
+text = "{mover}의 수가 오프닝 지식 밖으로 나왔습니다."
+
+[[plan_pick]]
+id = "pick.01"
+text = "{mover}의 첫 계획은 {plan}입니다."
+
+[[plan_pick]]
+id = "pick.02"
+text = "{mover:이} {plan:으로} 판을 시작합니다."
+
+[[plan_pick]]
+id = "pick.03"
+text = "{style} {mover:이} {plan:을} 골랐습니다."
+
+[[plan_pick]]
+id = "pick.04"
+text = "{mover:은} 먼저 {plan:을} 노립니다."
+
+[[plan_pick]]
+id = "pick.05"
+text = "{mover}의 목표는 {target}, 계획은 {plan}입니다."
+
+[[plan_overruled]]
+id = "overruled.01"
+text = "{mover}의 계획 검사가 {plan:을} 잠시 접었습니다. 더 안전한 수를 골랐습니다."
+
+[[plan_overruled]]
+id = "overruled.02"
+text = "{mover:이} 계획보다 판의 사정을 먼저 챙겼습니다."
+
+[[plan_overruled]]
+id = "overruled.03"
+text = "{style} {mover}도 이번에는 계획 대신 실리를 택했습니다."
+
+[[plan_overruled]]
+id = "overruled.04"
+text = "{plan:은} 위험하다고 본 {mover:이} 다른 수를 두었습니다."
+
+[[result]]
+id = "result.win.01"
+tags = ["result.win"]
+text = "{winner:이} 이겼습니다. {ending:으로} 판이 끝났습니다."
+
+[[result]]
+id = "result.win.02"
+tags = ["result.win"]
+text = "{ending}, {winner}의 승리입니다."
+
+[[result]]
+id = "result.win.03"
+tags = ["result.win"]
+text = "{style} {winner:이} {loser:을} 꺾었습니다."
+
+[[result]]
+id = "result.win.04"
+tags = ["result.win"]
+text = "{loser:이} 무너졌습니다. {winner:이} 승점 1점을 가져갑니다."
+
+[[result]]
+id = "result.draw.01"
+tags = ["result.draw"]
+text = "{white:와} {black:이} 비겼습니다. {ending}입니다."
+
+[[result]]
+id = "result.draw.02"
+tags = ["result.draw"]
+text = "{ending:으로} 무승부가 났습니다. {white:와} {black:이} 반 점씩 나눕니다."
+
+[[result]]
+id = "result.draw.03"
+tags = ["result.draw"]
+text = "{style} {white:와} {black}, 승부를 가리지 못했습니다."
+
+[[result]]
+id = "result.draw.04"
+tags = ["result.draw"]
+text = "끝내 균형이 무너지지 않았습니다. {white:와} {black}의 무승부입니다."

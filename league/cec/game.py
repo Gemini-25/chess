@@ -13,6 +13,7 @@ A game is described by a job (a JSON-serialisable dict):
      "prefix_moves": [],               # moves already played from the FEN
      "adjudication": {...},            # overrides of the configuration
      "detect_events": true,            # only with the every-move referee
+     "record_lines": false,            # keep the intermediate info lines
      "referee_profile": {...},         # default: the configured referee
      "referee_nodes": null}            # default: the budget formula
 
@@ -58,7 +59,7 @@ from .adjudication import Adjudicator, AdjudicationSettings
 from .build import engine_build_info
 from .config import REFEREE_MODES, ConfigError
 from .events import EventDetector, EventSettings, accuracy_loss
-from .uci import MATE_CP, EngineFailure, UciEngine
+from .uci import MATE_CP, EngineFailure, UciEngine, score_to_cp
 
 WHITE = "w"
 BLACK = "b"
@@ -280,6 +281,10 @@ def normalize_job(job, config):
         "detect_events": bool(job.get("detect_events", True)) and mode == "every_move",
         "referee_profile": job.get("referee_profile"),
         "referee_nodes": job.get("referee_nodes"),
+        # Keep every info line of a move (`record["lines"]`, the spectator's
+        # "reading" view). Not part of the job hash: it changes what is
+        # recorded, never what is played or judged.
+        "record_lines": bool(job.get("record_lines", False)),
         "meta": job.get("meta") or {},
     }
 
@@ -288,9 +293,10 @@ def job_hash(job, config):
     """SHA-256 of everything that decides how a job is played and judged:
     the normalized job (players, opening, seed, budgets, referee mode,
     adjudication) and the game-shaping part of the configuration. The job
-    id, the meta block and the opening's label are left out. A stored game
-    carries this hash, so a batch can tell a finished job from a job that
-    only has the same id (other budget, other profile, other multiplier).
+    id, the meta block, the opening's label and `record_lines` are left
+    out. A stored game carries this hash, so a batch can tell a finished
+    job from a job that only has the same id (other budget, other profile,
+    other multiplier).
     """
     normal = job if "tournament_permille" in job and "adjudication" in job else normalize_job(job, config)
     referee = normal.get("referee_profile") or _base_referee_profile(config)
@@ -474,6 +480,11 @@ class _Player:
             self.engine.close()
 
 
+# The engine set-up of one side, also used by the spectator's challenge
+# (docs/m5-spectator.md 3, 10.7): the same profile, budget and start.
+PlayerEngine = _Player
+
+
 class _Referee:
     """The referee process: rules authority and evaluator."""
 
@@ -561,6 +572,24 @@ class _Referee:
     def close(self):
         if self.engine is not None:
             self.engine.close()
+
+
+def search_lines(outcome, sign):
+    """The info lines of a search with White's-view scores (mates mapped as
+    in `score_cp`); the last one is the line the move was decided by."""
+    out = []
+    for depth, kind, value, nodes, pv in outcome.lines:
+        cp = score_to_cp(kind, value)
+        out.append(
+            {
+                "depth": depth,
+                "score_cp": None if cp is None else sign * cp,
+                "score_mate": sign * value if kind == "mate" and value is not None else None,
+                "nodes": nodes,
+                "pv": " ".join(pv),
+            }
+        )
+    return out
 
 
 def terminal_value(status, mover):
@@ -778,6 +807,8 @@ class _Attempt:
                 "loss_cp": None,
                 "extras": dict(outcome.strings),
             }
+            if job["record_lines"]:
+                record["lines"] = search_lines(outcome, sign)
             self.records.append(record)
 
             if status != "ongoing":

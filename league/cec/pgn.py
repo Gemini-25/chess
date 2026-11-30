@@ -12,6 +12,7 @@ of view.
     python -m cec pgn --db FILE.sqlite [--run NAME] [--job JOB] [--out FILE.pgn]
 """
 
+import os
 import sys
 
 from .config import ConfigError
@@ -163,7 +164,29 @@ def export_pgn(db_path, run_name=None, job_id=None, comments=True):
     return "\n".join(chunks)
 
 
+def has_broadcast(db_path):
+    """True when the file belongs to the spectator (bc_state rows): it holds
+    games that were computed ahead of the broadcast."""
+    import contextlib
+    import sqlite3
+
+    uri = __import__("pathlib").Path(os.path.abspath(db_path)).as_uri() + "?mode=ro"
+    try:
+        with contextlib.closing(sqlite3.connect(uri, uri=True)) as db:
+            row = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bc_state'").fetchone()
+            return row is not None and db.execute("SELECT 1 FROM bc_state LIMIT 1").fetchone() is not None
+    except sqlite3.DatabaseError:
+        return False
+
+
 def main(args):
+    if getattr(args, "spoilers", False) is False and os.path.isfile(args.db) and has_broadcast(args.db):
+        print(
+            f"{os.path.abspath(args.db)} belongs to the spectator: it holds games that have not been broadcast "
+            "yet. The PGN would show their results; add --spoilers to export it anyway",
+            file=sys.stderr,
+        )
+        return 2
     text = export_pgn(args.db, args.run, args.job, comments=not args.no_comments)
     if args.out:
         with open(args.out, "w", encoding="utf-8", newline="\n") as handle:

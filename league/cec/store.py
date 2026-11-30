@@ -5,7 +5,16 @@ their finished games back to it. Readers may open the same file at any time
 (`Store(path, readonly=True)`).
 
 Tables (documented in docs/db-schema.md): meta, runs, profiles, openings,
-games, moves, events, errors, failures.
+games, moves, events, errors, failures; from schema version 3 also
+move_lines (intermediate info lines), the exhibition league (ex_*), the
+broadcast state (bc_*), the commentary (derived_events, commentary) and the
+challenge games (ch_games).
+
+Version 3 only adds tables. A version 2 file is opened as it is (and stays
+version 2: `save_game` then keeps no info lines) unless it is opened with
+`upgrade=True`, which adds the new tables and raises the version in one
+transaction. Only the spectator (`watch`) opens files that way. A new file
+is created at the current version.
 
 A run is tied to the configuration it was created with (`runs.config_hash`)
 and every game to the exact job it was played from (`games.job_hash`), so
@@ -22,7 +31,11 @@ from .config import ConfigError
 
 # Version 2 (2026-11-29): runs.config_hash, games.job_hash and
 # games.opening_plies were added.
-SCHEMA_VERSION = 2
+# Version 3 (2026-12): tables only (SCHEMA_V3); version 2 files are raised
+# to 3 on request (`Store(path, upgrade=True)`).
+SCHEMA_VERSION = 3
+# The oldest version this program opens without changing it.
+OLDEST_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -176,6 +189,134 @@ CREATE INDEX IF NOT EXISTS events_game ON events(game_id);
 CREATE INDEX IF NOT EXISTS errors_game ON errors(game_id);
 """
 
+# Tables added by schema version 3 (docs/m5-spectator.md section 13).
+SCHEMA_V3 = """
+CREATE TABLE IF NOT EXISTS move_lines (
+    game_id    INTEGER NOT NULL REFERENCES games(id),
+    ply        INTEGER NOT NULL,
+    seq        INTEGER NOT NULL,
+    depth      INTEGER,
+    score_cp   INTEGER,
+    score_mate INTEGER,
+    nodes      INTEGER,
+    pv         TEXT,
+    PRIMARY KEY (game_id, ply, seq)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS ex_leagues (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    run_id        INTEGER NOT NULL REFERENCES runs(id),
+    seed          INTEGER NOT NULL,
+    definition    TEXT NOT NULL,
+    engine_binary TEXT NOT NULL,
+    created_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ex_players (
+    league_id    INTEGER NOT NULL REFERENCES ex_leagues(id),
+    key          TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    division     INTEGER NOT NULL,
+    seat         INTEGER NOT NULL,
+    profile_hash TEXT NOT NULL REFERENCES profiles(hash),
+    initial_elo  INTEGER NOT NULL DEFAULT 1500,
+    PRIMARY KEY (league_id, key)
+);
+
+CREATE TABLE IF NOT EXISTS ex_matches (
+    league_id   INTEGER NOT NULL REFERENCES ex_leagues(id),
+    round       INTEGER NOT NULL,
+    division    INTEGER NOT NULL,
+    board       INTEGER NOT NULL,
+    first_white TEXT NOT NULL,
+    first_black TEXT NOT NULL,
+    opening_id  TEXT NOT NULL,
+    opening_fen TEXT NOT NULL,
+    PRIMARY KEY (league_id, round, division, board)
+);
+
+CREATE TABLE IF NOT EXISTS bc_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bc_state (
+    source     TEXT PRIMARY KEY,
+    mode       TEXT NOT NULL,
+    paused     INTEGER NOT NULL,
+    started    INTEGER NOT NULL,
+    round      INTEGER NOT NULL,
+    phase      TEXT NOT NULL,
+    phase_ms   INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bc_games (
+    source      TEXT NOT NULL,
+    job_id      TEXT NOT NULL,
+    round       INTEGER NOT NULL,
+    phase       TEXT NOT NULL,
+    phase_ms    INTEGER NOT NULL,
+    visible_ply INTEGER NOT NULL,
+    game_id     INTEGER REFERENCES games(id),
+    done_seq    INTEGER,
+    PRIMARY KEY (source, job_id)
+);
+
+CREATE TABLE IF NOT EXISTS bc_log (
+    id      INTEGER PRIMARY KEY,
+    at      TEXT NOT NULL,
+    source  TEXT,
+    action  TEXT NOT NULL,
+    client  TEXT,
+    allowed INTEGER NOT NULL,
+    detail  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS derived_events (
+    game_id   INTEGER NOT NULL REFERENCES games(id),
+    seq       INTEGER NOT NULL,
+    ply       INTEGER NOT NULL,
+    at_ply    INTEGER NOT NULL,
+    after_end INTEGER NOT NULL DEFAULT 0,
+    kind      TEXT NOT NULL,
+    side      TEXT,
+    data_json TEXT,
+    PRIMARY KEY (game_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS commentary (
+    game_id   INTEGER NOT NULL REFERENCES games(id),
+    seq       INTEGER NOT NULL,
+    ply       INTEGER NOT NULL,
+    at_ply    INTEGER NOT NULL,
+    after_end INTEGER NOT NULL DEFAULT 0,
+    kind      TEXT NOT NULL,
+    side      TEXT,
+    template  TEXT NOT NULL,
+    text      TEXT NOT NULL,
+    data_json TEXT,
+    PRIMARY KEY (game_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS ch_games (
+    id          INTEGER PRIMARY KEY,
+    source      TEXT NOT NULL,
+    player_key  TEXT NOT NULL,
+    user_color  TEXT NOT NULL,
+    budget_json TEXT NOT NULL,
+    seed        INTEGER NOT NULL,
+    moves       TEXT NOT NULL DEFAULT '',
+    result      TEXT,
+    termination TEXT,
+    created_at  TEXT NOT NULL,
+    ended_at    TEXT
+);
+"""
+
+LINE_COLUMNS = ("depth", "score_cp", "score_mate", "nodes", "pv")
+
 MOVE_COLUMNS = (
     "ply",
     "side",
@@ -221,7 +362,7 @@ class RunMismatch(StoreError):
 class Store:
     """The league database. Use one instance per process."""
 
-    def __init__(self, path, readonly=False):
+    def __init__(self, path, readonly=False, upgrade=False):
         self.path = path
         self.readonly = readonly
         if readonly:
@@ -229,30 +370,65 @@ class Store:
                 raise StoreError(f"database {path} does not exist")
             uri = pathlib.Path(path).resolve().as_uri() + "?mode=ro"
             self.db = sqlite3.connect(uri, uri=True, timeout=30.0)
+            self.version = self._read_version()
         else:
             folder = os.path.dirname(os.path.abspath(path))
             os.makedirs(folder, exist_ok=True)
             self.db = sqlite3.connect(path, timeout=30.0)
-            self.db.execute("PRAGMA journal_mode=WAL")
-            self.db.execute("PRAGMA synchronous=NORMAL")
-            self.db.execute("PRAGMA foreign_keys=ON")
+            try:
+                self._open_for_writing(upgrade)
+            except BaseException:
+                self.db.close()
+                raise
+        self.db.row_factory = sqlite3.Row
+
+    def _read_version(self):
+        try:
+            row = self.db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        except sqlite3.DatabaseError:
+            return None
+        return None if row is None else int(row[0])
+
+    def _open_for_writing(self, upgrade):
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.execute("PRAGMA foreign_keys=ON")
+        version = self._read_version()
+        if version is None:
+            # A new file: every table of the current version.
             with self.db:
-                self.db.executescript(SCHEMA)
+                self.db.executescript(SCHEMA + SCHEMA_V3)
                 self.db.execute(
                     "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
                     (str(SCHEMA_VERSION),),
                 )
-            version = self.db.execute(
-                "SELECT value FROM meta WHERE key = 'schema_version'"
-            ).fetchone()[0]
-            if int(version) != SCHEMA_VERSION:
-                self.db.close()
-                raise StoreError(
-                    f"{path} has schema version {version}, this program needs {SCHEMA_VERSION} "
-                    "(games stored by an older version of the runner cannot be mixed with new ones; "
-                    "use a new file)"
-                )
-        self.db.row_factory = sqlite3.Row
+            version = self._read_version()
+        if version == SCHEMA_VERSION:
+            self.db.executescript(SCHEMA + SCHEMA_V3)
+        elif version == OLDEST_VERSION and upgrade:
+            # Version 3 only adds tables: one transaction adds them and
+            # raises the version, so a failure leaves a version 2 file.
+            self.db.executescript(
+                "BEGIN;\n"
+                + SCHEMA_V3
+                + f"\nUPDATE meta SET value = '{SCHEMA_VERSION}' WHERE key = 'schema_version';\nCOMMIT;"
+            )
+            version = self._read_version()
+        elif version == OLDEST_VERSION:
+            # Kept as it is: games are stored without their info lines.
+            pass
+        else:
+            raise StoreError(
+                f"{self.path} has schema version {version}, this program reads {OLDEST_VERSION} and "
+                f"{SCHEMA_VERSION} (games stored by an older version of the runner cannot be mixed with "
+                "new ones; a newer file needs a newer program; use a new file)"
+            )
+        self.version = version
+
+    @property
+    def has_v3(self):
+        """The file has the tables of schema version 3."""
+        return self.version is not None and self.version >= 3
 
     def close(self):
         self.db.close()
@@ -464,6 +640,20 @@ class Store:
                     for e in result.get("errors", [])
                 ],
             )
+            if self.has_v3:
+                # Intermediate info lines (jobs with record_lines); the last
+                # line of a move is the line the move was decided by.
+                rows = []
+                for move in result["moves"]:
+                    for seq, line in enumerate(move.get("lines") or []):
+                        rows.append(
+                            (game_id, move["ply"], seq) + tuple(line.get(col) for col in LINE_COLUMNS)
+                        )
+                self.db.executemany(
+                    "INSERT INTO move_lines (game_id, ply, seq, depth, score_cp, score_mate, nodes, pv) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows,
+                )
         return game_id
 
     def save_failure(self, run_id, job_id, kind, detail):
@@ -502,6 +692,20 @@ class Store:
     def moves(self, game_id):
         rows = self.db.execute("SELECT * FROM moves WHERE game_id = ? ORDER BY ply", (game_id,))
         return [dict(row) for row in rows]
+
+    def move_lines(self, game_id):
+        """{ply: [line, ...]} of a game (empty without version 3 or lines)."""
+        if not self.has_v3:
+            return {}
+        out = {}
+        rows = self.db.execute(
+            "SELECT ply, depth, score_cp, score_mate, nodes, pv FROM move_lines WHERE game_id = ? "
+            "ORDER BY ply, seq",
+            (game_id,),
+        )
+        for row in rows:
+            out.setdefault(row["ply"], []).append({col: row[col] for col in LINE_COLUMNS})
+        return out
 
     def events(self, game_id=None, run_id=None):
         if game_id is not None:
@@ -552,9 +756,12 @@ class Store:
         game["prefix_moves"] = (game.get("prefix_moves") or "").split()
         game["armageddon"] = bool(game["armageddon"])
         moves = self.moves(game_id)
+        lines = self.move_lines(game_id)
         for move in moves:
             move.pop("game_id", None)
             move["extras"] = json.loads(move.get("extras") or "{}")
+            if move["ply"] in lines:
+                move["lines"] = lines[move["ply"]]
         game["moves"] = moves
         game["events"] = [
             {"ply": e["ply"], "kind": e["kind"], "side": e["side"], "confirmed": e["confirmed"], "data": e["data"]}

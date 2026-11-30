@@ -65,6 +65,29 @@ jobs:
       - name: cec.cmd play
         shell: cmd
         run: scripts\cec.cmd play --white profiles\test\standard.json --black profiles\test\attacker.json --opening 0 --seed 1 --base-budget 2000 --quiet
+      - name: watch.cmd (spectator server, one quick round)
+        shell: pwsh
+        run: |
+          $argline = '/c scripts\watch.cmd --quick --new --no-open --autostart --assume-viewer --speed 20 --exit-after-round 1 --jobs 2 --port 8799'
+          $p = Start-Process -FilePath cmd.exe -ArgumentList $argline -PassThru -NoNewWindow
+          $base = $null
+          for ($i = 0; $i -lt 90 -and -not $base; $i++) {
+            foreach ($port in 8799..8809) {
+              try {
+                $r = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$port/healthz" -TimeoutSec 2
+                if ($r.StatusCode -eq 200) { $base = "http://127.0.0.1:$port"; break }
+              } catch {}
+            }
+            if (-not $base) { Start-Sleep -Seconds 1 }
+          }
+          if (-not $base) { Write-Error 'the spectator server never answered /healthz'; exit 1 }
+          foreach ($path in '/', '/api/state', '/static/app.js') {
+            $r = Invoke-WebRequest -UseBasicParsing "$base$path" -TimeoutSec 5
+            Write-Output "$path -> $($r.StatusCode) ($($r.RawContentLength) bytes)"
+            if ($r.StatusCode -ne 200) { exit 1 }
+          }
+          if (-not $p.WaitForExit(600000)) { Stop-Process -Id $p.Id -Force; Write-Error 'watch.cmd did not stop after one round'; exit 1 }
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
       - name: m2-measure.ps1 typed at a PowerShell 7 prompt (comma list as an array)
         shell: pwsh
         run: |

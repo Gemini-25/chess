@@ -358,3 +358,111 @@ class Config:
 
 def load_config(path=None, overrides=None):
     return Config.load(path, overrides)
+
+
+# -- screen settings (the spectator) ------------------------------------------
+
+SCREEN_LOCAL_NAME = "screen-local.toml"
+
+SCREEN_DEFAULTS = {
+    "host": "0.0.0.0",
+    "port": 8765,
+    "public_host": "",
+    "password": "",
+    "move_pause_min_s": 1.0,
+    "move_pause_max_s": 3.0,
+    "move_pause_base_s": 1.2,
+    "move_pause_per_change_s": 0.4,
+    "move_pause_per_line_s": 0.15,
+    "round_intro_s": 10,
+    "pregame_s": 6,
+    "postgame_s": 8,
+    "round_outro_s": 15,
+    "skip_outro_s": 5,
+    "director": {
+        "rating_gaps": [50, 100, 200],
+        "swing_cp": [150, 300],
+        "swing_plies": 16,
+        "min_dwell_s": 45,
+    },
+}
+
+
+class ScreenSettings:
+    """The [screen] settings of the spectator, kept apart from `Config.data`.
+
+    `config/league.toml` [screen] is read first, then the optional
+    `config/screen-local.toml` [screen] (ignored by git; the control password
+    lives there) on top. Nothing here goes into `runs.config_json`, and
+    [screen] is not an identity section: changing it never changes a game.
+    """
+
+    def __init__(self, data):
+        self.data = data
+
+    @classmethod
+    def load(cls, config_path=None, local_path=None):
+        config_path = config_path or DEFAULT_CONFIG_PATH
+        data = copy.deepcopy(SCREEN_DEFAULTS)
+        for path in (config_path, local_path or os.path.join(os.path.dirname(config_path), SCREEN_LOCAL_NAME)):
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "rb") as handle:
+                    section = tomllib.load(handle).get("screen") or {}
+            except (OSError, tomllib.TOMLDecodeError) as exc:
+                raise ConfigError(f"cannot read the [screen] settings of {path}: {exc}") from exc
+            if not isinstance(section, dict):
+                raise ConfigError(f"{path}: [screen] must be a table")
+            _deep_update(data, section)
+        settings = cls(data)
+        settings.validate()
+        return settings
+
+    def validate(self):
+        lo, hi = self.pause_min_ms, self.pause_max_ms
+        if not 0 < lo <= hi:
+            raise ConfigError("screen.move_pause_min_s must be positive and at most move_pause_max_s")
+        if not 0 < int(self.data["port"]) < 65536:
+            raise ConfigError("screen.port must be within 1..65535")
+        for key in ("round_intro_s", "pregame_s", "postgame_s", "round_outro_s", "skip_outro_s"):
+            if float(self.data[key]) < 0:
+                raise ConfigError(f"screen.{key} must not be negative")
+
+    def __getitem__(self, key):
+        return self.data[key]
+
+    def get(self, key, default=None):
+        return self.data.get(key, default)
+
+    def _ms(self, key):
+        return int(round(float(self.data[key]) * 1000))
+
+    @property
+    def pause_min_ms(self):
+        return self._ms("move_pause_min_s")
+
+    @property
+    def pause_max_ms(self):
+        return self._ms("move_pause_max_s")
+
+    @property
+    def pause_base_ms(self):
+        return self._ms("move_pause_base_s")
+
+    @property
+    def pause_per_change_ms(self):
+        return self._ms("move_pause_per_change_s")
+
+    @property
+    def pause_per_line_ms(self):
+        return self._ms("move_pause_per_line_s")
+
+    def phase_ms(self, name):
+        """Length of a phase in virtual milliseconds: round_intro,
+        pregame, postgame, round_outro, skip_outro."""
+        return self._ms(f"{name}_s")
+
+    @property
+    def password(self):
+        return str(self.data.get("password") or "")

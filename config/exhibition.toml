@@ -1,0 +1,77 @@
+# The exhibition league: a temporary content source for the spectator
+# (docs/m5-spectator.md 5.2). Made from the test players of milestones 2 and
+# 3 until the tournament manager of milestone 4 replaces it.
+#
+# The definition is copied into the database when a league is created
+# (ex_leagues.definition) and that league only ever uses its copy: editing
+# this file changes new leagues (scripts/watch --new), never a running one.
+#
+# Player keys become the profile names (profiles.with_name); `name` is the
+# display name. `override` is merged into the profile. `history` is a
+# declared, fictional awakening story (the test profiles have none); the
+# player screen says so ("시범 리그 가상 이력").
+
+name = "exhibition"
+label = "시범 리그"
+season = 1
+seed = 2026
+elo_start = 1500
+# A game moves a rating by less than k points (the formal rule belongs to
+# milestone 4).
+elo_k = 20
+
+[[divisions]]
+number = 1
+name = "1부"
+zones = [
+    { kind = "champion", top = 1 },
+    { kind = "relegation", bottom = 2 },
+]
+players = [
+    { key = "alphabeta-awakened2", name = "정통파 각성자", profile = "profiles/test/awakened2.json", history = { awakened_seasons_ago = 1, state = "peak" } },
+    { key = "knowledge-awakened2", name = "지식형 각성자", profile = "profiles/m3/knowledge/awakened2.json", history = { awakened_seasons_ago = 3, state = "declining" } },
+    { key = "human-perfect", name = "인간형 만점", profile = "profiles/m3/human/perfect.json" },
+    { key = "mcts-perfect", name = "직관파 만점", profile = "profiles/m3/mcts/perfect.json" },
+    { key = "planner-perfect", name = "계획형 만점", profile = "profiles/m3/planner/perfect.json" },
+    { key = "alphabeta-all15", name = "정통파 고수", profile = "profiles/test/all15.json", history = { awakened_seasons_ago = 8, state = "normal" } },
+    { key = "human-all15", name = "인간형 고수", profile = "profiles/m3/human/all15.json" },
+    { key = "knowledge-all15", name = "지식형 고수", profile = "profiles/m3/knowledge/all15.json" },
+    { key = "mcts-all15", name = "직관파 고수", profile = "profiles/m3/mcts/all15.json" },
+    { key = "planner-all15", name = "계획형 고수", profile = "profiles/m3/planner/all15.json" },
+]
+
+[[divisions]]
+number = 2
+name = "2부"
+zones = [
+    { kind = "promotion", top = 2 },
+]
+players = [
+    { key = "alphabeta-standard", name = "정통파 표준", profile = "profiles/test/standard.json" },
+    { key = "human-standard", name = "인간형 표준", profile = "profiles/m3/human/standard.json" },
+    { key = "knowledge-standard", name = "지식형 표준", profile = "profiles/m3/knowledge/standard.json" },
+    { key = "mcts-standard", name = "직관파 표준", profile = "profiles/m3/mcts/standard.json" },
+    { key = "planner-standard", name = "계획형 표준", profile = "profiles/m3/planner/standard.json" },
+    { key = "human-attacker", name = "인간형 공격수", profile = "profiles/m3/human/attacker.json" },
+    { key = "planner-attacker", name = "계획형 공격수", profile = "profiles/m3/planner/attacker.json" },
+    { key = "knowledge-materialist", name = "지식형 실리가", profile = "profiles/m3/knowledge/materialist.json" },
+    { key = "mcts-materialist", name = "직관파 실리가", profile = "profiles/m3/mcts/materialist.json" },
+    { key = "alphabeta-spender", name = "정통파 속전파", profile = "profiles/test/standard.json", override = { personality = { budget_habit = -200 } } },
+]
+
+# --quick: one division of six players at a small budget (a first look).
+[quick]
+name = "quick"
+label = "시범 리그 맛보기"
+base_budget = 2000
+players = [
+    "alphabeta-standard",
+    "human-standard",
+    "knowledge-standard",
+    "mcts-standard",
+    "planner-standard",
+    "alphabeta-all15",
+]
+zones = [
+    { kind = "champion", top = 1 },
+]

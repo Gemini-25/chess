@@ -1,9 +1,12 @@
 # 경기 기록 데이터베이스 구조
 
-경기 실행기(`league/cec`)가 쓰는 SQLite 파일의 구조입니다. 스키마 버전은 2이고, 정의는 `league/cec/store.py`의 `SCHEMA`에 있습니다.
+경기 실행기(`league/cec`)가 쓰는 SQLite 파일의 구조입니다. 스키마 버전은 3이고, 정의는 `league/cec/store.py`의 `SCHEMA`와 `SCHEMA_V3`에 있습니다.
 
-- 기준 날짜: 2026-11-29
+- 기준 날짜: 2026-11-30
 - 버전 2에서 `runs.config_hash`, `games.job_hash`, `games.opening_plies`가 더해졌습니다. 버전 1 파일은 열리지 않습니다(측정을 다시 해야 하는 빌드 변경과 함께 바뀌었습니다).
+- 버전 3(2026-12, 작업본)은 표만 더했습니다: `move_lines`(한 수의 중간 줄), `ex_leagues`·`ex_players`·`ex_matches`(시범 리그), `bc_meta`·`bc_state`·`bc_games`·`bc_log`(방송), `derived_events`·`commentary`(해설), `ch_games`(도전). 기존 표와 열은 그대로입니다. 아래 "버전 3에서 더한 표" 절에 적었습니다.
+- **올리기:** 새 파일은 버전 3으로 만듭니다. 버전 2 파일은 `Store(path, upgrade=True)`로 열 때만 새 표를 만들고 버전을 3으로 올립니다(트랜잭션 하나). 이렇게 여는 곳은 관전(`watch`)뿐입니다. 다른 쓰기 도구(`run_batch`, 측정 도구, 데모)는 버전 2 파일을 버전 2 그대로 쓰고, 그때 `save_game`은 중간 줄을 쓰지 않습니다. 판과 측정값은 바뀌지 않습니다. 버전 1과 버전 4 이상의 파일은 열지 않습니다.
+- **주의:** 버전 3 파일은 버전 2 프로그램(다른 워크트리의 옛 실행기)이 열지 않습니다. 같은 파일을 두 프로그램이 번갈아 쓰지 말고, 측정 파일은 워크트리마다 따로 두세요.
 
 ## 기본 규칙
 
@@ -29,12 +32,17 @@
 | `events` | 해설 이벤트(블런더, 희생, 역전) |
 | `errors` | 엔진 오류(불법수, 크래시, 응답 없음, 예산 초과, 엔진이 알린 내부 오류) |
 | `failures` | 끝내지 못한 작업(심판 오류, 잘못된 작업) |
+| `move_lines` | (버전 3) 한 수를 읽는 동안 엔진이 낸 `info` 줄 |
+| `ex_leagues`, `ex_players`, `ex_matches` | (버전 3) 시범 리그: 리그, 명단, 대진과 오프닝 |
+| `bc_meta`, `bc_state`, `bc_games`, `bc_log` | (버전 3) 관전 화면의 방송 위치와 제어 기록 |
+| `derived_events`, `commentary` | (버전 3) 저장된 값에서 계산한 해설 이벤트와 한국어 해설 줄 |
+| `ch_games` | (버전 3) 도전 판(사용자가 리그 선수와 둔 판, 리그 기록이 아님) |
 
 ## meta
 
 | 열 | 뜻 |
 | --- | --- |
-| `key`, `value` | `schema_version` = `2`. 버전이 다르면 프로그램이 파일을 열지 않습니다 |
+| `key`, `value` | `schema_version` = `3` (또는 올리지 않은 `2`). 1이거나 4 이상이면 프로그램이 파일을 열지 않습니다 |
 
 ## runs
 
@@ -216,6 +224,84 @@
 | `kind` | `aborted`(심판이 두 번 실패), `config`(프로필·작업·엔진 설정 문제), `build_changed`(실행 도중 엔진 실행 파일이 바뀜), `exception`(실행기 자체의 오류) |
 | `detail` | 내용 |
 | `created_at` | 시각 |
+
+## 버전 3에서 더한 표
+
+설계는 `docs/m5-spectator.md` 13절입니다(구현하며 바꾼 점은 22~24절). 관전 화면(`watch`)만 이 표들을 씁니다.
+
+### move_lines
+
+`record_lines`가 켜진 작업(관전의 계산)에서만 씁니다. 측정 도구는 켜지 않으므로 측정 파일 크기는 그대로입니다. 이 키는 `games.job_hash`에 들어가지 않고 기보와 세 지문(`fingerprint`, `player_fingerprint`, `referee_fingerprint`)을 바꾸지 않습니다.
+
+| 열 | 뜻 |
+| --- | --- |
+| `game_id`, `ply` | 판과 수 |
+| `seq` | 엔진이 낸 순서(0부터). **마지막 줄은 그 수의 마지막 `info` 줄**이고 `moves`의 `depth`, `nodes`, `score_cp`, `score_mate`와 같습니다. 그 수순의 첫 수가 둔 수입니다 |
+| `depth`, `nodes` | 깊이와 그때까지 쓴 노드 |
+| `score_cp`, `score_mate` | 백 기준 평가(`moves.score_cp`와 같은 방식으로 메이트를 바꿈) |
+| `pv` | 수순 앞 16수(UCI) |
+
+- 노드 수가 있는 `info` 줄만 남기고, 한 수에 32줄을 넘으면 뒤쪽 32줄을 남깁니다. 오프닝 지식 수는 줄이 하나(노드 0)입니다.
+
+### ex_leagues, ex_players, ex_matches (시범 리그)
+
+| 표 | 열 |
+| --- | --- |
+| `ex_leagues` | `name`(실행 이름과 같음, `<정의 이름>-<정의·설정·엔진 요약 8자>`, 같은 이름이 있으면 `-2`…), `run_id`, `seed`, `definition`(리그를 만들 때 쓴 정의 전체, 프로필 포함 JSON), `engine_binary`(만든 엔진 실행 파일의 SHA-256), `created_at` |
+| `ex_players` | `league_id`, `key`(선수 키 = 프로필 이름), `name`(표시 이름), `division`, `seat`(대진표 번호), `profile_hash`(`profiles(hash)`, 실행기가 저장하는 해시와 같음), `initial_elo` |
+| `ex_matches` | `league_id`, `round`, `division`, `board`, `first_white`, `first_black`(1국의 백·흑), `opening_id`, `opening_fen` |
+
+- 리그를 만들 때 모든 라운드의 대진과 오프닝을 한 번에 씁니다. 그 뒤로는 읽기만 하므로 다시 켜도 대진이 같습니다.
+- 판의 작업 이름은 `s<시즌>/r<라운드 두 자리>/d<부>/b<보드>/g<국>`입니다(`games.job_id`).
+- 엔진 실행 파일이 `engine_binary`와 다르면 리그를 이어 가지 않습니다(`--new`로 새 리그).
+
+### bc_meta, bc_state, bc_games, bc_log (방송)
+
+| 표 | 열 |
+| --- | --- |
+| `bc_meta` | `key`, `value`: `active_source`(지금 리그, `exhibition:<이름>`), 실행 중인 서버의 `instance_pid`, `instance_port`(포트를 잡기 전에는 0), `instance_nonce`, `instance_beat`(1초마다 고침), 진행 중인 도전의 `challenge_token`(도전이 끝나면 지움) |
+| `bc_state` | 출처(`source`)마다 한 행: `mode`(`watch`·`fast`), `paused`, `started`, `round`(0은 첫 라운드 전), `phase`(`none`·`intro`·`live`·`outro`·`finished`), `phase_ms`, `updated_at` |
+| `bc_games` | 판마다 한 행: `source`, `job_id`, `round`, `phase`(`scheduled`·`pregame`·`live`·`postgame`·`done`), `phase_ms`, `visible_ply`(방송한 수의 수), `game_id`(저장된 판), `done_seq`(방송에서 끝난 순서, 화면으로 보내지 않음) |
+| `bc_log` | 제어 시도: `at`, `source`, `action`, `client`(주소), `allowed`, `detail`. 거절된 시도는 주소마다 10초에 한 줄까지 |
+
+- **한 번만 켜기:** 서버는 시작하자마자, 다른 것을 쓰기 전에 쓰기 트랜잭션 하나(`BEGIN IMMEDIATE`)로 `instance_*` 행을 읽고 자기 것을 씁니다. 박동이 5초보다 새롭고 그 pid의 프로세스가 살아 있으면 쓰지 않고 끝납니다. 박동이 새로워도 프로세스가 없으면(강제 종료, 콘솔 창 닫기) 이어받습니다. 바르게 끄면 자기 nonce의 행을 지웁니다.
+- 방송 위치의 진짜 값은 `bc_games.visible_ply`와 단계입니다. 방송실은 허브에 실제로 넘긴(화면으로 나간) 위치만 쓰기 스레드에 넘기므로, 저장된 위치는 화면에 나간 위치와 같거나 뒤입니다. 공개에 실패한 단계의 위치는 저장하지 않습니다.
+- 이 표가 있는 파일은 아직 방송하지 않은 판의 결과도 담고 있으므로 `scripts/view`는 `--spoilers` 없이 열지 않습니다.
+
+### derived_events, commentary (해설)
+
+방송실이 판을 받고, 그 판보다 번호가 앞인 판이 모두 계산되면(그 판 전의 실시간 Elo와 첫 승 여부가 필요) 계산해 씁니다. 방송되지 않을 판에도 씁니다. 설계는 `docs/m5-spectator.md` 12절, 코드는 `league/cec/commentary/`입니다.
+
+| 표 | 열 |
+| --- | --- |
+| `derived_events` | `game_id`, `seq`, `ply`(이벤트가 가리키는 수, 0은 판), `at_ply`(이만큼 방송되면 알려짐), `after_end`(결과가 방송되어야 알려짐), `kind`(`brilliancy`·`dream`·`budget_crisis`·`plan_change`·`upset`·`giant_kill`·`rival_meet`·`succession`), `side`, `data_json` |
+| `commentary` | `game_id`, `seq`(만든 순서 = 보이는 순서), `ply`, `at_ply`, `after_end`, `kind`(이벤트 열한 종류와 진행 줄 `game_start`·`book_end`·`plan_pick`·`plan_overruled`·`result`), `side`, `template`(템플릿 이름), `text`(화면 글), `data_json`(쓴 값과 템플릿 파일의 요약값) |
+
+- 블런더·희생·역전은 실행기가 `events`에 둔 확정된 것을 그대로 쓰고, 이 표에는 나머지 여덟 종류만 둡니다. `events`는 바꾸지 않으므로 측정 도구가 세는 값은 그대로입니다. 묘수는 `events`의 확정되지 않은 블런더 후보 가운데 재확인 손실이 0 이하인 것입니다.
+- 해설 줄은 종류마다 상한(블런더는 쪽마다 3개, 묘수·동상이몽은 판마다 2개, 계획 변경은 판마다 6개 등)이 있지만 이벤트는 상한 없이 모두 둡니다. 한 판 안에서 같은 템플릿을 두 번 쓰지 않습니다.
+- 다시 켤 때 템플릿 파일이 바뀌었으면 방송이 시작되지 않은 판의 줄만 새로 만듭니다.
+
+### ch_games (도전)
+
+사용자가 화면에서 리그 선수와 둔 판입니다(`docs/m5-spectator.md` 10.7절). `games`, `moves`, 순위, 레이팅, 선수 통계에 들어가지 않습니다. 한 번에 하나만 진행합니다.
+
+| 열 | 뜻 |
+| --- | --- |
+| `id` | 도전 번호 |
+| `source` | 출처(`exhibition:<이름>`) |
+| `player_key` | 상대 선수 키(`ex_players.key`) |
+| `user_color` | 사용자의 색(`w`·`b`) |
+| `budget_json` | 상대의 예산(`base`, `inc`, `clock`): 리그의 B, 가문 환율, 계산력·재능 배율, 대회 `league` |
+| `seed` | 엔진 시드 `derive_seed(리그 시드, "challenge", id)` |
+| `moves` | 지금까지의 수(UCI, 빈칸으로 나눔). 수마다 고침 |
+| `result`, `termination` | 끝나면: `1-0`·`0-1`·`1/2-1/2`·`*`(중단), `checkmate`·`stalemate`·`draw_insufficient`·`draw_50move`·`draw_repetition`·`move_cap`·`resign`·`budget`·`engine_error`·`abandoned`(주인 화면이 10분 동안 없음) |
+| `created_at`, `ended_at` | 시작과 끝(UTC). `ended_at`이 비어 있는 행은 다시 켜면 이어 둡니다(토큰은 `bc_meta.challenge_token`) |
+
+- 다시 켠 뒤의 엔진은 전치표가 비어 있고 남은 예산을 시작값부터 세므로, 끊지 않았을 때와 다른 수를 둘 수 있습니다. 도전은 재현을 약속하지 않습니다.
+
+### 화면으로 나가는 값
+
+관전 화면으로 나가는 열과 키는 `league/cec/broadcast/visibility.py`의 허용 목록에 있는 것뿐입니다: `moves`의 `ply`, `side`, `move`, `san`, `fen`, `white_cp`, `black_cp`, `score_cp`, `score_mate`, `depth`, `nodes`, `pv`, `remaining`, `book`, `realnodes`, `ref_cp`, `ref_mate`, `ref_best`, `loss_cp`와 허용한 `info string` 키, `move_lines`의 다섯 열, 확정된 `events`와 `derived_events`의 종류별 허용 키(`docs/m5-spectator.md` 12.6절), `commentary`의 `kind`, `ply`, `side`, `text`(그리고 굵기). 해설 줄과 이벤트는 `at_ply`까지 방송된 뒤에, 결과에 매인 것은 결과가 방송된 뒤에 나갑니다. `games.id`, 지문, `adjudication_log`, `wall_ms`, `cpu_ms`, `bc_games.done_seq`는 나가지 않습니다. 결과(`result`, `termination`, `plies`)는 그 판의 `bc_games.phase`가 `postgame` 이후일 때만 나갑니다. 선수 화면의 통계(전적, 상대 전적, 스타일 통계, 대표 경기)는 `bc_games.phase`가 `done`인 판의 기록만으로 계산합니다. 도전 화면에는 `ch_games`의 수와 결과, 규칙 엔진이 낸 FEN·SAN·합법수만 나가고 평가값은 나가지 않습니다.
 
 ## 자주 쓰는 조회
 

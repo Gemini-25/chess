@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>체스 엔진 챔피언십</title>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="modulepreload" href="/static/app.js">
+<link rel="modulepreload" href="/static/ko.js">
+<link rel="modulepreload" href="/static/net.js">
+<link rel="modulepreload" href="/static/board.js">
+<link rel="modulepreload" href="/static/pieces.js">
+<link rel="modulepreload" href="/static/graph.js">
+<link rel="modulepreload" href="/static/gameview.js">
+<link rel="modulepreload" href="/static/live.js">
+<link rel="modulepreload" href="/static/multi.js">
+<link rel="modulepreload" href="/static/standings.js">
+<link rel="modulepreload" href="/static/replay.js">
+<link rel="modulepreload" href="/static/control.js">
+<link rel="modulepreload" href="/static/connect.js">
+<link rel="modulepreload" href="/static/player.js">
+<link rel="modulepreload" href="/static/challenge.js">
+</head>
+<body>
+<header class="top" data-testid="topbar">
+  <span class="brand">체스 엔진 챔피언십</span>
+  <nav id="tabs"></nav>
+  <span class="status"><span id="round-label" data-testid="round-label"></span>
+    <span id="clock" class="pill" data-testid="clock"></span>
+    <span id="mode" class="pill subtle" data-testid="mode"></span>
+    <span id="transport" class="pill subtle" data-testid="transport"></span></span>
+</header>
+<main id="screen"></main>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<aside id="qr-panel" class="qr-panel" hidden data-testid="qr-panel"></aside>
+<div id="note" class="note" hidden></div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

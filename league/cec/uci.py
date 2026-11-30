@@ -31,6 +31,9 @@ MAX_PLAIN_CP = 31000
 
 MAX_LINE_BYTES = 1 << 16
 TRANSCRIPT_LINES = 60
+# Intermediate info lines kept per search (the spectator shows them).
+MAX_SEARCH_LINES = 32
+SEARCH_LINE_PV = 16
 
 STATUS_VALUES = (
     "ongoing",
@@ -104,7 +107,8 @@ def score_to_cp(kind, value):
 
 
 class SearchOutcome:
-    """The answer to one `go`: bestmove plus the last info line before it."""
+    """The answer to one `go`: bestmove plus the last info line before it,
+    and the info lines that led there (`lines`)."""
 
     __slots__ = (
         "bestmove",
@@ -117,6 +121,7 @@ class SearchOutcome:
         "strings",
         "notes",
         "info_lines",
+        "lines",
         "elapsed",
     )
 
@@ -133,6 +138,11 @@ class SearchOutcome:
         # Raw text of the "info string" lines.
         self.notes = []
         self.info_lines = 0
+        # Every info line with a node count, in output order (the last one
+        # is the line the move was decided by): (depth, score kind, score
+        # value, nodes, first 16 pv moves). At most MAX_SEARCH_LINES, the
+        # earliest are dropped.
+        self.lines = []
         self.elapsed = 0.0
 
     @property
@@ -428,6 +438,7 @@ class UciEngine:
         start = time.monotonic()
         deadline = start + (timeout if timeout is not None else self.command_timeout)
         outcome = SearchOutcome()
+        lines = collections.deque(maxlen=MAX_SEARCH_LINES)
         while True:
             line = self._read(deadline)
             if line.startswith("info"):
@@ -447,6 +458,15 @@ class UciEngine:
                     outcome.score_kind = info.get("score_kind")
                     outcome.score_value = info.get("score_value")
                     outcome.pv = info.get("pv", [])
+                    lines.append(
+                        (
+                            outcome.depth,
+                            outcome.score_kind,
+                            outcome.score_value,
+                            outcome.nodes,
+                            list(outcome.pv[:SEARCH_LINE_PV]),
+                        )
+                    )
                 continue
             if line.startswith("bestmove"):
                 tokens = line.split()
@@ -456,6 +476,7 @@ class UciEngine:
                 if len(tokens) >= 4 and tokens[2] == "ponder":
                     outcome.ponder = tokens[3]
                 outcome.elapsed = time.monotonic() - start
+                outcome.lines = list(lines)
                 return outcome
             # Anything else (stray replies) is ignored.
 

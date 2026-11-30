@@ -4,7 +4,8 @@
     python -m cec batch JOBS.json --db FILE.sqlite --run NAME [--jobs N]
     python -m cec openings --count 240 --seed 2026 [--out FILE]
     python -m cec openings --verify [--file FILE]
-    python -m cec pgn --db FILE.sqlite [--run NAME] [--job JOB] [--out FILE.pgn]
+    python -m cec pgn --db FILE.sqlite [--run NAME] [--job JOB] [--out FILE.pgn] [--spoilers]
+    python -m cec watch [--quick] [--new] [--db FILE] [--jobs N] [--no-open] ...
 
 Run it from the league/ directory (or put league/ on PYTHONPATH).
 """
@@ -191,6 +192,7 @@ def build_parser():
     batch.set_defaults(func=cmd_batch)
 
     sub.add_parser("openings", help="generate or verify an opening set (see python -m cec.openings -h)", add_help=False)
+    sub.add_parser("watch", help="the spectator: the exhibition league, live (python -m cec watch -h)", add_help=False)
 
     pgn = sub.add_parser("pgn", help="export stored games as PGN")
     pgn.add_argument("--db", required=True, help="SQLite file")
@@ -198,6 +200,8 @@ def build_parser():
     pgn.add_argument("--job", default=None, help="only this job id")
     pgn.add_argument("--out", default=None, help="output file (default: standard output)")
     pgn.add_argument("--no-comments", action="store_true", help="moves only, without score comments")
+    pgn.add_argument("--spoilers", action="store_true",
+                     help="export a spectator database (holds games that were not broadcast yet)")
     pgn.set_defaults(func=pgn_mod.main)
     return parser
 
@@ -206,6 +210,10 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "openings":
         return openings_mod.main(argv[1:])
+    if argv and argv[0] == "watch":
+        from .web.app import main as watch_main
+
+        return watch_main(argv[1:])
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)

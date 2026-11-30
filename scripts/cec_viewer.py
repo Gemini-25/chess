@@ -43,6 +43,17 @@ def open_readonly(db_path):
     return db
 
 
+def has_broadcast(db_path):
+    """True when the file holds a spectator broadcast (bc_state rows): its
+    stored games include games that have not been shown yet."""
+    db = open_readonly(db_path)
+    try:
+        row = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bc_state'").fetchone()
+        return row is not None and db.execute("SELECT 1 FROM bc_state LIMIT 1").fetchone() is not None
+    finally:
+        db.close()
+
+
 def load_games(db_path, run=None, max_games=500):
     db = open_readonly(db_path)
     db.row_factory = sqlite3.Row
@@ -456,11 +467,18 @@ def main():
     parser.add_argument("--max-games", type=int, default=500, help="newest games to include (default 500)")
     parser.add_argument("--out", default=None, help="HTML file (default: data/view/<database>[-<run>].html)")
     parser.add_argument("--open", action="store_true", help="open the page in the default browser")
+    parser.add_argument("--spoilers", action="store_true",
+                        help="open a spectator database (shows games that were not broadcast yet)")
     args = parser.parse_args()
     if args.max_games < 1:
         raise c.ScriptError("--max-games must be at least 1")
     db_path = os.path.abspath(args.db)
     open_readonly(db_path).close()
+    if has_broadcast(db_path) and not args.spoilers:
+        raise c.ScriptError(
+            f"{db_path} belongs to the spectator: it holds games that have not been broadcast yet. "
+            "This page would show their results; add --spoilers to build it anyway"
+        )
     if args.out:
         out = os.path.abspath(args.out)
         if os.path.isdir(out):

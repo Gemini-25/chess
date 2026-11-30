@@ -4,3 +4,5 @@ __pycache__/
 *.sqlite*
 .DS_Store
 data/m*/*.jsonl
+config/*-local.toml
+data/m5_browser/
