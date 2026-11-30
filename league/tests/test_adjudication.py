@@ -4,6 +4,7 @@ import unittest
 
 import common  # noqa: F401
 from cec.adjudication import BLACK, WHITE, Adjudicator, AdjudicationSettings
+from cec.config import Config
 
 
 def feed(adjudicator, plies, start_ply=1):
@@ -82,35 +83,46 @@ class ResignTest(unittest.TestCase):
 
 
 class DrawTest(unittest.TestCase):
+    """The draw rule since 2026-11-30 (spec "무승부 판정"): after ply 80 the
+    referee within +-10 and both players within +-100 for 16 plies."""
+
     def setUp(self):
         self.adj = Adjudicator(AdjudicationSettings())
 
     def test_draw_after_ply_80(self):
-        # Plies 1..80 do not count, so the 20th counted ply is ply 100.
+        # Plies 1..80 do not count, so the 16th counted ply is ply 96.
         found = feed(self.adj, [(0, 10, -10)] * 120)
-        self.assertEqual(found[0][0], 100)
+        self.assertEqual(found[0][0], 96)
         self.assertEqual(found[0][1].kind, "draw")
         self.assertIsNone(found[0][1].winner)
 
-    def test_no_draw_before_ply_80(self):
-        self.assertEqual(feed(self.adj, [(0, 0, 0)] * 99), [])
+    def test_no_draw_before_ply_96(self):
+        self.assertEqual(feed(self.adj, [(0, 0, 0)] * 95), [])
+
+    def test_fifteen_plies_are_not_enough(self):
+        self.assertEqual(feed(self.adj, [(0, 0, 0)] * 15, start_ply=81), [])
+        self.assertEqual(feed(self.adj, [(0, 0, 0)], start_ply=96)[0][0], 96)
 
     def test_both_players_must_agree(self):
-        self.assertEqual(feed(self.adj, [(0, 60, 0)] * 200), [])
-        self.assertEqual(feed(self.adj, [(0, 0, -51)] * 200), [])
+        self.assertEqual(feed(self.adj, [(0, 101, 0)] * 200), [])
+        self.assertEqual(feed(self.adj, [(0, 0, -101)] * 200), [])
         self.assertEqual(feed(self.adj, [(0, None, 0)] * 200), [])
+
+    def test_players_within_one_pawn(self):
+        # +-0.6 pawn did not count under the old rule (+-50); it does now.
+        self.assertEqual(len(feed(self.adj, [(0, 60, -60)] * 96)), 1)
 
     def test_referee_window(self):
         self.assertEqual(feed(self.adj, [(11, 0, 0)] * 200), [])
-        self.assertEqual(len(feed(self.adj, [(-10, 50, -50)] * 100)), 1)
+        self.assertEqual(len(feed(self.adj, [(-10, 100, -100)] * 96)), 1)
 
     def test_streak_resets(self):
-        rows = [(0, 0, 0)] * 99 + [(30, 0, 0)] + [(0, 0, 0)] * 19
+        rows = [(0, 0, 0)] * 95 + [(30, 0, 0)] + [(0, 0, 0)] * 15
         self.assertEqual(feed(self.adj, rows), [])
-        self.assertEqual(feed(self.adj, [(0, 0, 0)], start_ply=120)[0][0], 120)
+        self.assertEqual(feed(self.adj, [(0, 0, 0)], start_ply=112)[0][0], 112)
 
     def test_recheck(self):
-        candidate = feed(self.adj, [(0, 0, 0)] * 100)[0][1]
+        candidate = feed(self.adj, [(0, 0, 0)] * 96)[0][1]
         self.assertFalse(self.adj.resolve(candidate, 40))
         self.assertEqual(self.adj.draw_streak, 0)
         self.assertTrue(self.adj.recheck_confirms(candidate, -10))
@@ -127,7 +139,8 @@ class OnDemandTest(unittest.TestCase):
         self.assertTrue(adj.needs_referee(10, {WHITE: -300, BLACK: 0}))  # White agrees it is lost
         self.assertFalse(adj.needs_referee(80, {WHITE: 0, BLACK: 0}))
         self.assertTrue(adj.needs_referee(81, {WHITE: 0, BLACK: 0}))
-        self.assertFalse(adj.needs_referee(81, {WHITE: 0, BLACK: 51}))
+        self.assertTrue(adj.needs_referee(81, {WHITE: 0, BLACK: 100}))
+        self.assertFalse(adj.needs_referee(81, {WHITE: 0, BLACK: 101}))
 
     def test_same_verdict_as_every_move(self):
         # Scripted scores: the on-demand adjudicator only sees the referee
@@ -159,6 +172,14 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(feed(adj, [(0, 0, 0)] * 200), [])
         self.assertEqual(feed(adj, [(600, 600, 400)] * 4)[0][0], 4)
         self.assertEqual(AdjudicationSettings().as_dict()["max_plies"], 500)
+
+    def test_defaults_mirror_the_configuration(self):
+        # The defaults stand in for config/league.toml [adjudication] when a
+        # job or a test gives no settings; they must not drift apart.
+        self.assertEqual(AdjudicationSettings.DEFAULTS, dict(Config.load().adjudication))
+        self.assertEqual(
+            (AdjudicationSettings().draw_own_cp, AdjudicationSettings().draw_plies), (100, 16)
+        )
 
     def test_everything_off(self):
         adj = Adjudicator(AdjudicationSettings({"resign_plies": 0, "draw_plies": 0}))

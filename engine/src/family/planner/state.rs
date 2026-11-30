@@ -26,6 +26,7 @@
 use crate::eval::plan::{analyse, Analysis, PlanId, Target, NUM_PLANS};
 use crate::family::common::noise::Noise;
 use crate::position::Position;
+use crate::tuning::{self, Knob};
 use crate::types::Color;
 
 /// Plans below this suitability are never chosen.
@@ -86,6 +87,8 @@ pub fn choose(
     banned: Option<PlanId>,
     noise: impl Fn(PlanId) -> i32,
 ) -> Option<(PlanId, Target)> {
+    let min_suit = tuning::value(Knob::PlMinSuit, PLAN_MIN_SUIT as i64) as i32;
+    let keep_bonus = tuning::value(Knob::PlKeepBonus, PLAN_KEEP_BONUS as i64) as i32;
     let mut best: Option<(i32, PlanId, Target)> = None;
     for p in PlanId::ALL {
         if Some(p) == banned {
@@ -94,10 +97,10 @@ pub fn choose(
         let Some((s, t)) = suit[p.index()] else {
             continue;
         };
-        if s < PLAN_MIN_SUIT {
+        if s < min_suit {
             continue;
         }
-        let v = s + if Some(p) == current { PLAN_KEEP_BONUS } else { 0 } + noise(p);
+        let v = s + if Some(p) == current { keep_bonus } else { 0 } + noise(p);
         if best.is_none_or(|(b, _, _)| v > b) {
             best = Some((v, p, t));
         }

@@ -561,9 +561,13 @@ fn short_mates_are_found_and_reported() {
         assert_eq!(probe.ask("status"), "status checkmate", "{members}");
     }
     // Mates in two of the tactical suite at 100,000 nodes. A reported mate
-    // is a proof: never shorter than the real one.
+    // is a proof: never shorter than the real one. The priors of the
+    // redesign (docs 7.19) rank a quiet check that leaves a piece en prise
+    // lower, so the standard player proves 7 of these (9 before); keeping
+    // the checks' rank proved 9 again but cost about 20 points of score in
+    // the screening (reports/m3-mcts.md 11).
     let suite = include_str!("data/tactics.epd");
-    for (members, need) in [(STANDARD.to_string(), 8), (r#""abilities": {"opening": 1, "vision": 20}, "talent": {"pack_level": 3}"#.to_string(), 8)] {
+    for (members, need) in [(STANDARD.to_string(), 7), (r#""abilities": {"opening": 1, "vision": 20}, "talent": {"pack_level": 3}"#.to_string(), 8)] {
         let mut s = Session::mcts(&members);
         let mut found = 0;
         for line in suite.lines().filter(|l| l.contains("id \"mate2")) {
@@ -599,6 +603,39 @@ fn repetition_and_fifty_move_draws_are_known() {
     assert_ne!(go.best, "d1e1");
 }
 
+/// Decision 5 (a): the reported score is on the referee's scale, so the
+/// league's thresholds read it like any other family's. A lost bare-king
+/// ending reads below the resignation threshold (-300, spec "판정") and a
+/// won one far above it; before the table the losing side reported about
+/// -460 to -680 and the winning side +320 to +720 while the referee saw
+/// +1,300 or more (reports/m3-verification.md 3).
+#[test]
+fn decided_endings_are_reported_beyond_the_adjudication_thresholds() {
+    let value = |score: &str| -> i32 {
+        match score.split_once(' ') {
+            Some(("cp", v)) => v.parse().unwrap(),
+            Some(("mate", v)) => if v.starts_with('-') { -30_000 } else { 30_000 },
+            _ => panic!("{score}"),
+        }
+    };
+    for (fen, sign) in [
+        ("8/8/4k3/6K1/8/6R1/8/8 b - - 0 1", -1),
+        ("8/8/2k5/5K2/8/4Q3/8/8 b - - 0 1", -1),
+        ("8/8/4k3/6K1/8/6R1/8/8 w - - 0 1", 1),
+        ("8/8/2k5/5K2/8/4Q3/8/8 w - - 0 1", 1),
+    ] {
+        let mut s = Session::mcts(STANDARD);
+        s.send(&format!("position fen {fen}"));
+        let v = value(&s.go("nodes 120000").score());
+        assert!(sign * v >= 700, "{fen}: {v}");
+    }
+    // A quiet, balanced middlegame stays near zero.
+    let mut s = Session::mcts(STANDARD);
+    s.send("position fen r2q1rk1/pp2bppp/2n1bn2/3p4/3P4/2NBBN2/PP3PPP/R2Q1RK1 w - - 4 11");
+    let v = value(&s.go("nodes 120000").score());
+    assert!(v.abs() <= 150, "{v}");
+}
+
 /// Plays `fen` out between an MCTS player (the side to move) and the
 /// standard alpha-beta player, `nodes` per move; returns the result
 /// ("mcts", "draw", "other") and the number of plies.
@@ -623,9 +660,9 @@ fn play_out(fen: &str, mcts: &str, nodes: u64) -> (&'static str, usize) {
 
 #[test]
 fn won_queen_endgames_are_converted() {
-    // Queen against a bare king in the centre (docs 7.16). The rook
-    // endings below do not pass yet; `m3_engine_checks.py --only convert`
-    // runs all twenty positions (reports/m3-mcts.md).
+    // Queen against a bare king in the centre, without adjudication (docs
+    // 7.16; the bare-king term of the priors, decision 8). The acceptance
+    // test under league adjudication is `tools/m3_convert.py`.
     let calm = r#""abilities": {"opening": 1, "focus": 20, "mental": 20}"#;
     for fen in ["8/8/8/3k4/8/8/8/Q3K3 w - - 0 1", "8/8/4k3/8/8/8/8/1Q4K1 w - - 0 1"] {
         let (result, plies) = play_out(fen, calm, 20_000);
@@ -633,9 +670,11 @@ fn won_queen_endgames_are_converted() {
     }
 }
 
-/// The design's requirement for rook endings (docs 7.16: every position is
-/// mated). Known to fail: about a third of the rook endings end in a
-/// 50-move draw (reports/m3-mcts.md, section "known weaknesses").
+/// Rook endings played out without adjudication. Since decision 8
+/// (reports/m3-decisions.md) this is a diagnostic: the acceptance test is
+/// `tools/m3_convert.py` under league adjudication (docs 7.16). Without
+/// adjudication some rook endings still end in a 50-move draw
+/// (reports/m3-mcts.md 11).
 #[test]
 #[ignore]
 fn won_rook_endgames_are_converted() {

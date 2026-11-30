@@ -10,10 +10,13 @@ pair and round (420 for 15 players), no opening is used twice in the whole
 league.
 
 The report gives the conditions of B that the trial league measures: the
-draw rate (15-40%), confirmed commentary events per game (blunder,
-sacrifice, reversal; 1-4), the projected time of the 720 games of a regular
-league on 7 concurrent games (3 hours with the referee), and the results by
-family and by player.
+draw rate of the games between players of the same level (spec since
+2026-11-30: the 30 same-ability pairs, 240 games; 5-40%, judged on the
+measured value and reported with its 95% interval), confirmed commentary
+events per game over all games (blunder, sacrifice, reversal; 1-4), the
+projected time of the 720 games of a regular league on 7 concurrent games
+(3 hours with the referee), and the results by family and by player. The
+draw rate of all games is given for reference.
 
     .venv/bin/python tools/m3_league.py --jobs 3
     .venv/bin/python tools/m3_league.py --families alphabeta,baseline --levels 5,10 --rounds 1 \\
@@ -41,6 +44,46 @@ EVENT_KO = {"blunder": "블런더", "sacrifice": "희생", "reversal": "역전"}
 LEAGUE_GAMES = 720
 LEAGUE_WORKERS = 7
 LEAGUE_HOURS = 3.0
+# Spec "강도 대역": the draw rate of the same-ability pairs, judged on the
+# measured value (the interval is reported, not judged).
+DRAW_RANGE = (0.05, 0.40)
+EVENT_RANGE = (1.0, 4.0)
+
+
+def player_levels(roster):
+    """{player name: level} for the players whose abilities all have one
+    value (every trial league player); other players are left out."""
+    levels = {}
+    for player in roster:
+        values = set(player["abilities"].values())
+        if len(values) == 1:
+            levels[player["name"]] = values.pop()
+    return levels
+
+
+def equal_level_games(games, levels):
+    """The games between two players of the same level (spec: the
+    same-ability pairs; in the trial league every family has one player per
+    level, so such a pair is always two families)."""
+    return [
+        g for g in games
+        if g["white_name"] in levels and levels[g["white_name"]] == levels.get(g["black_name"])
+    ]
+
+
+def draw_rate(games):
+    """(draws, games, rate, low, high) with the 95% Wilson interval; the
+    rate and the interval are None without games."""
+    count = len(games)
+    draws = sum(1 for g in games if g["result"] == "1/2-1/2")
+    if count == 0:
+        return draws, 0, None, None, None
+    low, high = elo.wilson_interval(draws, count)
+    return draws, count, draws / count, low, high
+
+
+def within(value, bounds):
+    return value is not None and bounds[0] <= value <= bounds[1]
 
 
 def schedule(players, rounds, openings, run_seed):
@@ -146,9 +189,11 @@ def main(argv=None):
                 t[3] += points
     fit = elo.fit_ratings([(a, b, *v) for (a, b), v in sorted(results.items())], prior_games=0.5)
 
-    draws = sum(1 for g in games if g["result"] == "1/2-1/2")
-    draw_rate = draws / count
-    draw_lo, draw_hi = elo.wilson_interval(draws, count)
+    levels = player_levels(roster)
+    equal_games = equal_level_games(games, levels)
+    equal_pairs = {tuple(sorted((g["white_name"], g["black_name"]))) for g in equal_games}
+    draws, equal_count, rate, draw_lo, draw_hi = draw_rate(equal_games)
+    all_draws, _, all_rate, all_lo, all_hi = draw_rate(games)
     confirmed = {kind: 0 for kind in EVENT_KINDS}
     per_game = {g["id"]: 0 for g in games}
     for event in events:
@@ -173,8 +218,8 @@ def main(argv=None):
         if value is None:
             return "-"
         return f"{value:+.0f}" + ("" if low is None else f" [{low:+.0f}, {high:+.0f}]")
-    draw_ok = 0.15 <= draw_rate <= 0.40
-    events_ok = events_per_game is not None and 1.0 <= events_per_game <= 4.0
+    draw_ok = within(rate, DRAW_RANGE)
+    events_ok = within(events_per_game, EVENT_RANGE)
     speed_ok = projected <= LEAGUE_HOURS
 
     def mark(ok):
@@ -196,10 +241,18 @@ def main(argv=None):
     lines += [
         "## 결론",
         "",
-        f"- 무승부율: **{draw_rate * 100:.1f}%** ({draws}/{count}판, 95% 구간 {draw_lo * 100:.1f}~{draw_hi * 100:.1f}%). 목표 15~40%: {mark(draw_ok)}.",
+        (
+            f"- 능력치가 같은 쌍의 무승부율: **{rate * 100:.1f}%** ({len(equal_pairs)}쌍, {draws}/{equal_count}판, "
+            f"95% 구간 {draw_lo * 100:.1f}~{draw_hi * 100:.1f}%). 목표 {DRAW_RANGE[0] * 100:g}~{DRAW_RANGE[1] * 100:g}%: "
+            f"{mark(draw_ok)}. 측정값으로 판정하고 구간은 함께 적습니다."
+            if equal_count
+            else "- 능력치가 같은 쌍의 무승부율: **판 없음** (능력치가 같은 두 선수가 둔 판이 없습니다). "
+            f"목표 {DRAW_RANGE[0] * 100:g}~{DRAW_RANGE[1] * 100:g}%: 범위 밖."
+        ),
+        f"- 참고, 전체 판의 무승부율: {all_rate * 100:.1f}% ({all_draws}/{count}판, 95% 구간 {all_lo * 100:.1f}~{all_hi * 100:.1f}%). 판정에는 쓰지 않습니다.",
         f"- 판당 확정 이벤트(블런더·희생·역전): **{events_per_game:.2f}건**"
         + (f" (95% 구간 {events_lo:.2f}~{events_hi:.2f})" if events_lo is not None else "")
-        + f". 목표 1~4건: {mark(events_ok)}.",
+        + f". 전체 {count}판 기준, 목표 {EVENT_RANGE[0]:g}~{EVENT_RANGE[1]:g}건: {mark(events_ok)}.",
         f"- 정규 리그 {LEAGUE_GAMES}판을 동시 {LEAGUE_WORKERS}판으로 둘 때의 예상 시간: **{projected:.2f}시간** "
         + ("" if projected_ci is None else f"(95% 구간 {projected_ci[0]:.2f}~{projected_ci[1]:.2f}시간, ")
         + f"판당 {game_seconds:.1f}초, {seconds_kind} 시간). 목표 {LEAGUE_HOURS:g}시간 이내: {mark(speed_ok)}.",
@@ -273,7 +326,9 @@ def main(argv=None):
     lines += measure.cost_lines(games)
     measure.write_report(ctx.report_path, lines)
     print(
-        f"league: {count} games, draw rate {draw_rate * 100:.1f}%, events/game {events_per_game:.2f}, "
+        f"league: {count} games, same-level draw rate "
+        + ("-" if rate is None else f"{rate * 100:.1f}%")
+        + f" ({equal_count} games), events/game {events_per_game:.2f}, "
         f"projected league time {projected:.2f} h, failed {summary['failed']}"
     )
     return 0 if (draw_ok and events_ok and speed_ok and not partial) else 1

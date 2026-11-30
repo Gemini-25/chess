@@ -1,0 +1,290 @@
+{
+ "meta": {
+  "note": "won endings for tools/m3_convert.py: referee +200..+500 for the side to move",
+  "referee_nodes": 240000,
+  "engine_binary": "cbdfc2c91e55e8d840db6c02f3fd57d70b869930bf37f5d020cc6235e5a1fc6d",
+  "candidates": 908
+ },
+ "positions": [
+  {
+   "fen": "8/5p2/5k2/8/2b5/5P2/r7/3R2K1 b - - 3 54",
+   "referee_cp": 393,
+   "source": "screen-snap.sqlite",
+   "game": 953,
+   "ply": 101
+  },
+  {
+   "fen": "6k1/7p/p7/5p2/2P5/2b5/5PPP/5K2 b - - 0 35",
+   "referee_cp": 385,
+   "source": "screen-snap.sqlite",
+   "game": 1302,
+   "ply": 61
+  },
+  {
+   "fen": "5rk1/1R3p1p/6p1/2p5/2B1PP2/2b3P1/2P3KP/8 w - - 1 29",
+   "referee_cp": 219,
+   "source": "screen-snap.sqlite",
+   "game": 1503,
+   "ply": 48
+  },
+  {
+   "fen": "8/1b3Rpk/8/p6p/Pr2p3/2K3PP/4P3/8 b - - 2 45",
+   "referee_cp": 430,
+   "source": "screen-snap.sqlite",
+   "game": 946,
+   "ply": 83
+  },
+  {
+   "fen": "1k6/ppp2p1p/6p1/3p2B1/3P4/r4P1P/n1PK1P2/4R3 b - - 0 27",
+   "referee_cp": 237,
+   "source": "screen-snap.sqlite",
+   "game": 233,
+   "ply": 45
+  },
+  {
+   "fen": "5k2/p4pp1/8/8/6K1/1pP5/1P2R3/5r2 b - - 0 50",
+   "referee_cp": 355,
+   "source": "screen-snap.sqlite",
+   "game": 1033,
+   "ply": 93
+  },
+  {
+   "fen": "1r6/5pk1/p3b1p1/5p2/2NP4/4P3/2PK1PPP/7R w - - 0 30",
+   "referee_cp": 318,
+   "source": "screen-snap.sqlite",
+   "game": 872,
+   "ply": 52
+  },
+  {
+   "fen": "5k2/R5pp/8/3r1p2/P7/6PP/5PK1/8 w - - 2 38",
+   "referee_cp": 252,
+   "source": "screen-snap.sqlite",
+   "game": 292,
+   "ply": 68
+  },
+  {
+   "fen": "8/8/3k2n1/p7/P1P1K1p1/8/7P/8 b - - 0 51",
+   "referee_cp": 383,
+   "source": "screen-snap.sqlite",
+   "game": 1173,
+   "ply": 97
+  },
+  {
+   "fen": "8/pp4kp/2q2p2/4Q3/P7/2P3P1/1P3P1P/6K1 w - - 0 32",
+   "referee_cp": 317,
+   "source": "screen-snap.sqlite",
+   "game": 600,
+   "ply": 56
+  },
+  {
+   "fen": "8/R5p1/1p1k3p/3P4/8/P6P/1r3PPK/8 w - - 4 37",
+   "referee_cp": 269,
+   "source": "screen-snap.sqlite",
+   "game": 526,
+   "ply": 66
+  },
+  {
+   "fen": "8/5k1p/3Qb3/p5p1/P3Pr2/1P5P/6P1/6K1 w - - 1 59",
+   "referee_cp": 412,
+   "source": "screen-snap.sqlite",
+   "game": 894,
+   "ply": 108
+  },
+  {
+   "fen": "4rk2/pp5p/3N2b1/8/2Pp4/1P6/P5PP/2R3K1 w - - 0 27",
+   "referee_cp": 376,
+   "source": "screen-snap.sqlite",
+   "game": 1540,
+   "ply": 44
+  },
+  {
+   "fen": "8/3n3p/1pQrk3/5p1P/8/1P6/P4PPK/8 w - - 5 39",
+   "referee_cp": 428,
+   "source": "screen-snap.sqlite",
+   "game": 1621,
+   "ply": 70
+  },
+  {
+   "fen": "5R2/2pk4/p7/rp1B4/4p2p/3PK2P/P5P1/8 w - - 1 33",
+   "referee_cp": 454,
+   "source": "screen-snap.sqlite",
+   "game": 533,
+   "ply": 58
+  },
+  {
+   "fen": "5k2/5p1p/2Bp1bp1/p1p5/4PP2/2P5/1P5r/2K2R2 b - - 1 35",
+   "referee_cp": 237,
+   "source": "screen-snap.sqlite",
+   "game": 1474,
+   "ply": 61
+  },
+  {
+   "fen": "5r2/1bP2pp1/4pk1p/8/1p2P3/1B3P2/2P3PP/3R2K1 w - - 0 30",
+   "referee_cp": 305,
+   "source": "screen-snap.sqlite",
+   "game": 66,
+   "ply": 52
+  },
+  {
+   "fen": "1r6/5Rp1/4P1k1/8/3N3p/3bP2P/6P1/6K1 w - - 3 51",
+   "referee_cp": 368,
+   "source": "screen-snap.sqlite",
+   "game": 1089,
+   "ply": 92
+  },
+  {
+   "fen": "8/1pkb4/2p1p3/4P3/1P1K4/8/2P4R/5r2 b - - 0 49",
+   "referee_cp": 397,
+   "source": "screen-snap.sqlite",
+   "game": 863,
+   "ply": 89
+  },
+  {
+   "fen": "8/5p2/3k1bp1/3p3p/pN1PpP1P/4P1P1/2K5/8 b - - 1 74",
+   "referee_cp": 204,
+   "source": "screen-snap.sqlite",
+   "game": 1647,
+   "ply": 141
+  },
+  {
+   "fen": "8/2k3p1/8/3p2p1/b7/P7/1R2rPPP/5K2 w - - 0 43",
+   "referee_cp": 444,
+   "source": "screen-snap.sqlite",
+   "game": 1435,
+   "ply": 78
+  },
+  {
+   "fen": "r4R2/1p5p/1p1k4/8/P7/2P1P3/2P2KPP/8 b - - 0 35",
+   "referee_cp": 433,
+   "source": "screen-snap.sqlite",
+   "game": 417,
+   "ply": 61
+  },
+  {
+   "fen": "7r/pp4p1/5k2/8/2R2P1p/8/PPP2P1P/2K5 w - - 4 23",
+   "referee_cp": 222,
+   "source": "screen-snap.sqlite",
+   "game": 298,
+   "ply": 36
+  },
+  {
+   "fen": "1r5k/6p1/4p3/8/4p3/P7/1P4PP/R5K1 w - - 0 37",
+   "referee_cp": 280,
+   "source": "screen-snap.sqlite",
+   "game": 1336,
+   "ply": 64
+  },
+  {
+   "fen": "6k1/ppp3pp/8/8/P2P4/2K5/2P2r2/3R4 b - - 2 35",
+   "referee_cp": 320,
+   "source": "screen-snap.sqlite",
+   "game": 9,
+   "ply": 61
+  },
+  {
+   "fen": "6k1/p5pp/p2r4/3Pp3/4p3/2R5/5PPP/6K1 b - - 0 35",
+   "referee_cp": 232,
+   "source": "screen-snap.sqlite",
+   "game": 870,
+   "ply": 61
+  },
+  {
+   "fen": "2r5/5kp1/4p2p/3nP3/p1B5/5P2/PP1R1P1P/6K1 w - - 0 39",
+   "referee_cp": 247,
+   "source": "screen-snap.sqlite",
+   "game": 343,
+   "ply": 68
+  },
+  {
+   "fen": "8/6p1/5pk1/8/8/3R1P1p/6r1/7K b - - 0 52",
+   "referee_cp": 382,
+   "source": "screen-snap.sqlite",
+   "game": 996,
+   "ply": 95
+  },
+  {
+   "fen": "4k3/pp3p2/r7/3P4/8/6P1/PP3P1P/5K1R w - - 0 31",
+   "referee_cp": 342,
+   "source": "screen-snap.sqlite",
+   "game": 1487,
+   "ply": 54
+  },
+  {
+   "fen": "r7/pp2k2p/8/4n1p1/4B3/3RK3/5PPP/8 b - - 0 31",
+   "referee_cp": 398,
+   "source": "screen-snap.sqlite",
+   "game": 560,
+   "ply": 55
+  },
+  {
+   "fen": "4r1k1/p2n2p1/7p/1p1R4/8/6P1/5P1P/6K1 b - - 0 29",
+   "referee_cp": 380,
+   "source": "screen-snap.sqlite",
+   "game": 352,
+   "ply": 51
+  },
+  {
+   "fen": "r7/1p3k2/p3b2P/4R3/2p5/P7/1BP2P2/4K3 w - - 3 30",
+   "referee_cp": 439,
+   "source": "screen-snap.sqlite",
+   "game": 1496,
+   "ply": 50
+  },
+  {
+   "fen": "8/5p1k/3p1p1p/1nr1p2P/2P1P3/6R1/7K/5B2 b - - 0 59",
+   "referee_cp": 224,
+   "source": "screen-snap.sqlite",
+   "game": 1282,
+   "ply": 109
+  },
+  {
+   "fen": "8/p4kpp/5b2/8/r4B2/5P2/4R1PP/6K1 b - - 0 32",
+   "referee_cp": 416,
+   "source": "screen-snap.sqlite",
+   "game": 653,
+   "ply": 55
+  },
+  {
+   "fen": "7r/6pk/8/2b1Bp1p/2p5/P1Pp4/1P3P1P/3R2K1 b - - 0 36",
+   "referee_cp": 216,
+   "source": "screen-snap.sqlite",
+   "game": 1452,
+   "ply": 67
+  },
+  {
+   "fen": "6k1/p5pp/8/1p3p2/1PR5/4PKB1/1r5P/8 w - - 0 43",
+   "referee_cp": 298,
+   "source": "screen-snap.sqlite",
+   "game": 1634,
+   "ply": 76
+  },
+  {
+   "fen": "8/r4kp1/5n2/1B6/Pp6/5p2/1PP2K1P/6R1 w - - 0 32",
+   "referee_cp": 308,
+   "source": "screen-snap.sqlite",
+   "game": 1273,
+   "ply": 54
+  },
+  {
+   "fen": "5kr1/p7/3pp3/5p2/3P4/7P/bP2KPP1/2R5 b - - 0 30",
+   "referee_cp": 380,
+   "source": "screen-snap.sqlite",
+   "game": 933,
+   "ply": 51
+  },
+  {
+   "fen": "8/7R/p2b1k2/r2P1p1P/P7/1P1K4/8/8 b - - 0 48",
+   "referee_cp": 299,
+   "source": "screen-snap.sqlite",
+   "game": 1150,
+   "ply": 87
+  },
+  {
+   "fen": "5k2/6pp/p3p3/8/3PR3/r5P1/5K2/8 b - - 0 51",
+   "referee_cp": 290,
+   "source": "screen-snap.sqlite",
+   "game": 742,
+   "ply": 93
+  }
+ ]
+}

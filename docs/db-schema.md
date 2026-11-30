@@ -171,7 +171,7 @@
 | `playouts`, `treenodes`, `walknodes`, `treebytes`, `treefull` | `mcts` | 오프닝 지식 수와 심판이 아닐 때 | 플레이아웃 수와 트리의 크기 |
 | `verifynodes`, `rootverify` | `mcts` | 팩 1단계 이상 | 알파베타 검증에 쓴 노드 |
 | `plan`, `plantarget`, `planage`, `planchange`, `planfit` | `planner` | 심판이 아닌 모든 수(오프닝 지식 수 포함) | 지금 계획과 목표, 고른 뒤 지난 자기 수, 직전 수와 계획이 다르면 1, 둔 수가 계획에 맞으면 1 |
-| `plancheck`, `oppplan` | `planner` | 팩 1단계 이상, 오프닝 지식 수와 심판이 아닐 때 | 계획 검사 결과(`kept`, `overruled`), 읽은 상대 계획 |
+| `plancheck`, `oppplan` | `planner` | 팩 1단계 이상, 오프닝 지식 수와 심판이 아닐 때 | 계획 검사 결과(`skipped`: 검사하지 않음, `kept`: 검사하고 그대로 둠, `overruled`: 검사가 수를 바꿈), 읽은 상대 계획 |
 | `book`, `realnodes` | 모두 | 오프닝 지식 수 | `book=1`과 실제로 쓴 노드(`moves.book`, `moves.realnodes`에도 들어갑니다) |
 | `qnodes`, `stylenodes` | 모두 | 오프닝 지식 수가 아닐 때 | 정지 탐색 노드, 후보 탐색 노드 |
 

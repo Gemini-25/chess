@@ -896,3 +896,39 @@ fn stop_depth_and_wall_clock_searches_work() {
     s.send("ucinewgame");
     assert_eq!(s.go("depth 4").stable(), go.stable());
 }
+
+// ----- bare king (reports/m3-decisions.md, decision 8) ------------------------------------
+
+/// Plays a won ending from `fen` (the attacker to move) against the
+/// standard alpha-beta defender until the game ends or `max_plies`;
+/// returns the final status and the plies played.
+fn convert(attacker: &str, fen: &str, nodes: u64, max_plies: usize) -> (String, usize) {
+    let mut att = Session::human(attacker);
+    let mut def = Session::with("alphabeta", r#""abilities": {"opening": 1}"#);
+    att.send("ucinewgame");
+    def.send("ucinewgame");
+    let mut moves: Vec<String> = Vec::new();
+    loop {
+        let list = if moves.is_empty() { String::new() } else { format!(" moves {}", moves.join(" ")) };
+        let position = format!("position fen {fen}{list}");
+        att.send(&position);
+        let status = att.ask("status");
+        if status != "status ongoing" || moves.len() >= max_plies {
+            return (status, moves.len());
+        }
+        let s = if moves.len().is_multiple_of(2) { &mut att } else { &mut def };
+        s.send(&position);
+        moves.push(s.go(&format!("nodes {nodes}")).best);
+    }
+}
+
+#[test]
+fn low_vision_players_mate_with_rook_and_queen() {
+    // Positions the vision-1 human drew by the fifty-move rule before the
+    // bare-king term of the cheap score.
+    let vision1 = r#""abilities": {"vision": 1, "opening": 1, "focus": 20, "mental": 20}"#;
+    for fen in ["8/1K6/5k2/8/8/8/6R1/8 w - - 0 1", "8/8/8/3k4/8/8/3K4/3R4 w - - 0 1", "8/8/K7/8/5k2/8/Q7/8 w - - 0 1"] {
+        let (status, plies) = convert(vision1, fen, 10_000, 100);
+        assert_eq!(status, "status checkmate", "{fen}: {status} after {plies} plies");
+    }
+}

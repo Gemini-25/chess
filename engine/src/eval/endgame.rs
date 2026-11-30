@@ -16,10 +16,10 @@
 //! The rules look at the position only (never at the evaluation
 //! parameters), use integers only and are colour symmetric.
 
-use crate::attacks::{between, bishop_attacks, king_attacks, knight_attacks, rook_attacks};
+use crate::attacks::{between, bishop_attacks, king_attacks, knight_attacks, pawn_attacks, rook_attacks};
 use crate::bitboard::{bit, bits, lsb, Bitboard, DARK_SQUARES, LIGHT_SQUARES};
 use crate::position::Position;
-use crate::types::{file_of, Color, PieceType, Square};
+use crate::types::{file_of, flag, Color, Move, PieceType, Square};
 
 use super::kpk::kpk_wins;
 use super::masks::{
@@ -251,7 +251,7 @@ struct Material {
 }
 
 impl Material {
-    fn of(pos: &Position) -> Material {
+    fn of<B: Board>(pos: &B) -> Material {
         let mut m = Material {
             pawns: [0; 2],
             knights: [0; 2],
@@ -481,9 +481,117 @@ fn king_activity(pos: &Position, us: Color, facts: &Facts) -> i32 {
     sum * 2 * (16 - facts.phase) / 16
 }
 
+/// What `Material::of` and the bare-king rules (4 and 16) read of a board:
+/// a position, or the pieces after a move that is not made
+/// (`AfterMove`, `bare_king_bonus_after`).
+trait Board {
+    fn pieces(&self, c: Color, pt: PieceType) -> Bitboard;
+    fn king_square(&self, c: Color) -> Square;
+    fn occupied(&self) -> Bitboard;
+}
+
+impl Board for Position {
+    #[inline(always)]
+    fn pieces(&self, c: Color, pt: PieceType) -> Bitboard {
+        Position::pieces(self, c, pt)
+    }
+
+    #[inline(always)]
+    fn king_square(&self, c: Color) -> Square {
+        Position::king_square(self, c)
+    }
+
+    #[inline(always)]
+    fn occupied(&self) -> Bitboard {
+        Position::occupied(self)
+    }
+}
+
+/// The pieces of a position after a legal move, computed on the bitboards
+/// without making the move (the move costs no node: the human family's
+/// cheap score and the MCTS priors read it, docs/m3-families.md 5.2, 7.6).
+struct AfterMove {
+    /// Indexed by colour, then piece type.
+    pieces: [[Bitboard; 6]; 2],
+    /// The side to move after the move.
+    side: Color,
+}
+
+impl AfterMove {
+    /// `m` must be legal in `pos`.
+    fn new(pos: &Position, m: Move) -> AfterMove {
+        let us = pos.side_to_move();
+        let them = us.flip();
+        let mut pieces = [[0; 6]; 2];
+        for c in COLORS {
+            for pt in PieceType::ALL {
+                pieces[c.index()][pt.index()] = pos.pieces(c, pt);
+            }
+        }
+        let (from, to) = (m.from_sq(), m.to_sq());
+        if m.is_en_passant() {
+            let cap = match us {
+                Color::White => to - 8,
+                Color::Black => to + 8,
+            };
+            pieces[them.index()][PieceType::Pawn.index()] ^= bit(cap);
+        } else if m.is_capture() {
+            if let Some(cpt) = pos.piece_type_on(to) {
+                pieces[them.index()][cpt.index()] ^= bit(to);
+            }
+        }
+        if let Some(pt) = pos.piece_type_on(from) {
+            let mine = &mut pieces[us.index()];
+            mine[pt.index()] ^= bit(from);
+            mine[m.promotion().unwrap_or(pt).index()] ^= bit(to);
+            let rook = match m.flag() {
+                flag::KING_CASTLE => Some((to + 1, to - 1)),
+                flag::QUEEN_CASTLE => Some((to - 2, to + 1)),
+                _ => None,
+            };
+            if let Some((rf, rt)) = rook {
+                mine[PieceType::Rook.index()] ^= bit(rf) | bit(rt);
+            }
+        }
+        AfterMove { pieces, side: them }
+    }
+
+    /// Is the side to move in check?
+    fn in_check(&self) -> bool {
+        let us = self.side;
+        let them = us.flip();
+        let k = self.king_square(us);
+        let occ = self.occupied();
+        let p = |pt: PieceType| self.pieces[them.index()][pt.index()];
+        let queens = p(PieceType::Queen);
+        pawn_attacks(us, k) & p(PieceType::Pawn) != 0
+            || knight_attacks(k) & p(PieceType::Knight) != 0
+            || bishop_attacks(k, occ) & (p(PieceType::Bishop) | queens) != 0
+            || rook_attacks(k, occ) & (p(PieceType::Rook) | queens) != 0
+            || king_attacks(k) & p(PieceType::King) != 0
+    }
+}
+
+impl Board for AfterMove {
+    #[inline(always)]
+    fn pieces(&self, c: Color, pt: PieceType) -> Bitboard {
+        self.pieces[c.index()][pt.index()]
+    }
+
+    #[inline(always)]
+    fn king_square(&self, c: Color) -> Square {
+        lsb(self.pieces[c.index()][PieceType::King.index()]) & 63
+    }
+
+    #[inline(always)]
+    fn occupied(&self) -> Bitboard {
+        self.pieces.iter().flatten().fold(0, |a, &b| a | b)
+    }
+}
+
 /// Which bare-king rule applies to `us` as the attacker, if any.
-fn bare_king_rule(
-    pos: &Position,
+fn bare_king_rule<B: Board>(
+    pos: &B,
     us: Color,
     m: &Material,
     corner_rule: bool,
@@ -515,7 +623,7 @@ fn bare_king_rule(
 /// the set of squares it could ever walk to without stepping onto an
 /// attacked square (1..=64, the attackers standing still). Squares behind
 /// the king on a slider's line count as attacked.
-fn bare_king_room(pos: &Position, us: Color) -> (i32, i32) {
+fn bare_king_room<B: Board>(pos: &B, us: Color) -> (i32, i32) {
     let weak_king = pos.king_square(us.flip());
     let occ = pos.occupied() ^ bit(weak_king);
     let queens = pos.pieces(us, PieceType::Queen);
@@ -545,10 +653,55 @@ fn bare_king_room(pos: &Position, us: Color) -> (i32, i32) {
     (freedom, popcount(reach))
 }
 
+/// What rules 4 and 16 say about `pos` with the rule set `rules`, outside
+/// the evaluation (the human family's cheap score reads it, docs/m3-families.md
+/// 5.2): the side that mates a bare king and the bonus `apply` gives it
+/// (before scale factors), `None` as the bonus when the bare king is
+/// stalemated. `None` when neither rule applies.
+pub(crate) fn bare_king_bonus(pos: &Position, rules: u32) -> Option<(Color, Option<i32>)> {
+    let has = |r: Rule| rules & r.bit() != 0;
+    if !has(Rule::MateBareKing) && !has(Rule::BishopKnightMate) {
+        return None;
+    }
+    let m = Material::of(pos);
+    for us in COLORS {
+        if let Some(rule) = bare_king_rule(pos, us, &m, has(Rule::BishopKnightMate), has(Rule::MateBareKing)) {
+            let (freedom, prison) = bare_king_room(pos, us);
+            if freedom == 0 && pos.side_to_move() != us && !pos.in_check() {
+                return Some((us, None));
+            }
+            return Some((us, Some(mate_bare_king(pos, us, rule, freedom, prison))));
+        }
+    }
+    None
+}
+
+/// `bare_king_bonus` of the position after the legal move `m`, computed on
+/// the bitboards of `pos` without making the move (`AfterMove`), so that it
+/// costs no node. Always equal to making `m` and calling `bare_king_bonus`.
+pub(crate) fn bare_king_bonus_after(pos: &Position, m: Move, rules: u32) -> Option<(Color, Option<i32>)> {
+    let has = |r: Rule| rules & r.bit() != 0;
+    if !has(Rule::MateBareKing) && !has(Rule::BishopKnightMate) {
+        return None;
+    }
+    let after = AfterMove::new(pos, m);
+    let mat = Material::of(&after);
+    for us in COLORS {
+        if let Some(rule) = bare_king_rule(&after, us, &mat, has(Rule::BishopKnightMate), has(Rule::MateBareKing)) {
+            let (freedom, prison) = bare_king_room(&after, us);
+            if freedom == 0 && after.side != us && !after.in_check() {
+                return Some((us, None));
+            }
+            return Some((us, Some(mate_bare_king(&after, us, rule, freedom, prison))));
+        }
+    }
+    None
+}
+
 /// Rules 4 and 16. The bonus of `us` against a bare king: drive it to the
 /// edge (or, with bishop and knight, to a corner of the bishop's colour),
 /// bring the own king close and take room away from it.
-fn mate_bare_king(pos: &Position, us: Color, rule: Rule, freedom: i32, prison: i32) -> i32 {
+fn mate_bare_king<B: Board>(pos: &B, us: Color, rule: Rule, freedom: i32, prison: i32) -> i32 {
     let weak_king = pos.king_square(us.flip());
     let mut v = PUSH_CLOSE[distance(pos.king_square(us), weak_king) as usize]
         + PUSH_TO_EDGE[weak_king as usize];
@@ -883,6 +1036,76 @@ fn queen_vs_pawn_seventh(pos: &Position, strong: Color, m: &Material) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_king_bonus_after_equals_making_the_move() {
+        // Every legal move of positions reached by random play from bare-king
+        // and near-bare-king starts (castling, promotions, captures that
+        // leave a bare king, bishop and knight): the bitboard computation
+        // must equal making the move.
+        let starts = [
+            "4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1",
+            "r3k2r/8/8/8/8/8/8/4K3 b kq - 0 1",
+            "4k3/P7/8/8/8/8/8/4K2R w K - 0 1",
+            "8/8/8/8/8/8/1p6/R3K1k1 b Q - 0 1",
+            "4k3/8/8/8/8/8/3r4/R3K2R w KQ - 0 1",
+            "8/8/8/4k3/8/8/8/2B1KN2 w - - 0 1",
+            "8/8/8/4k3/8/8/2N5/2B1KB2 w - - 0 1",
+            "8/8/2k5/5K2/8/4Q3/8/8 w - - 0 1",
+            "8/8/8/8/8/2K5/7R/k7 w - - 0 1",
+            "7k/8/8/8/8/8/2q5/K7 b - - 0 1",
+            "8/5k2/8/8/8/8/1PPN4/4K3 w - - 0 1",
+            "k7/8/1K6/8/8/8/8/1N1NN3 w - - 0 1",
+            // Ordinary positions: checks by every piece type, en passant.
+            crate::START_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "rnbqkb1r/ppp1pppp/5n2/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3",
+        ];
+        let all = Rule::MateBareKing.bit() | Rule::BishopKnightMate.bit();
+        let rule_sets = [Rule::MateBareKing.bit(), Rule::BishopKnightMate.bit(), all, 0];
+        let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let (mut moves_checked, mut applied) = (0u32, 0u32);
+        for fen in starts {
+            for _game in 0..12 {
+                let mut pos = Position::from_fen(fen).unwrap();
+                for _ply in 0..40 {
+                    let legal = pos.legal_moves();
+                    if legal.is_empty() {
+                        break;
+                    }
+                    for &m in legal.as_slice() {
+                        let mut made = pos.clone();
+                        made.make_move(m);
+                        // The board view itself equals the made move.
+                        let view = AfterMove::new(&pos, m);
+                        for c in COLORS {
+                            for pt in PieceType::ALL {
+                                assert_eq!(Board::pieces(&view, c, pt), made.pieces(c, pt), "{} {m}", pos.to_fen());
+                            }
+                        }
+                        assert_eq!(Board::occupied(&view), made.occupied());
+                        assert_eq!(view.side, made.side_to_move());
+                        assert_eq!(view.in_check(), made.in_check(), "{} {m}", pos.to_fen());
+                        for rules in rule_sets {
+                            let want = bare_king_bonus(&made, rules);
+                            assert_eq!(bare_king_bonus_after(&pos, m, rules), want, "{} {m} rules {rules}", pos.to_fen());
+                            applied += want.is_some() as u32;
+                        }
+                        moves_checked += 1;
+                    }
+                    let m = legal.as_slice()[(next() % legal.len() as u64) as usize];
+                    pos.make_move(m);
+                }
+            }
+        }
+        assert!(moves_checked > 20_000 && applied > 20_000, "{moves_checked} moves, {applied} with a rule");
+    }
 
     #[test]
     fn level_to_rule_count() {

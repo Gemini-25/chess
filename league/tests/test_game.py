@@ -174,14 +174,17 @@ class GameTest(unittest.TestCase):
 
     def test_on_demand_calls_only_when_the_players_agree(self):
         demand = play_game(dict(self.job, referee_mode="on_demand"), self.config)
+        rule = self.config.adjudication
+        resign, after, window = rule["resign_own_cp"], rule["draw_after_ply"], rule["draw_own_cp"]
         for m in demand["moves"]:
             if m["ref_cp"] is None:
                 continue
             white, black = m["white_cp"], m["black_cp"]
             agrees = (
-                (black is not None and black >= 300)
-                or (white is not None and white <= -300)
-                or (m["ply"] > 80 and white is not None and black is not None and abs(white) <= 50 and abs(black) <= 50)
+                (black is not None and black >= resign)
+                or (white is not None and white <= -resign)
+                or (m["ply"] > after and white is not None and black is not None
+                    and abs(white) <= window and abs(black) <= window)
             )
             self.assertTrue(agrees or m["ply"] == demand["plies"], m)
 

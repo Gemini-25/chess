@@ -25,7 +25,8 @@ Commands
   regressions the concrete defects found on 2026-11-29 (see REGRESSIONS).
 
 Every command is deterministic for a given command line (except for the
-Stockfish nomination of mate positions, which is cached).
+Stockfish nomination of mate positions, which is cached). The exit status is
+1 when draws, falsemates, caps or regressions find a problem.
 """
 
 import argparse
@@ -166,6 +167,7 @@ def run_falsemates(args):
     fens = p2.random_positions(rng, args.positions // 2, 20, 120, max_pieces=12)
     fens += p2.random_positions(rng, args.positions - len(fens), 10, 60)
     print(f"{len(fens)} positions")
+    total_false = 0
     for family in args.families:
         for extra in args.variants:
             kw = dict(x.split("=") for x in extra.split(",") if x) if extra else {}
@@ -199,6 +201,8 @@ def run_falsemates(args):
                   f"checked {checked}, false {false}, solver limit {unknown}")
             sys.stdout.flush()
             eng.close()
+            total_false += false
+    return total_false
 
 
 # ----- draws ------------------------------------------------------------------
@@ -287,6 +291,7 @@ def run_draws(args):
             eng.close()
             sys.stdout.flush()
     print(f"unexpected: {bad}")
+    return bad
 
 
 # ----- symmetry and mirror ----------------------------------------------------
@@ -412,6 +417,7 @@ def run_caps(args):
     rng = random.Random(args.seed)
     fens = p2.random_positions(rng, args.positions, 10, 120)
     fens += p2.endgame_positions(rng, args.positions // 3)
+    total_bad = 0
     for family in args.families:
         bad = checked = short = 0
         for pi in range(args.profiles):
@@ -460,6 +466,8 @@ def run_caps(args):
             e2.close()
         print(f"[{family}] caps: {checked} searches, {bad} with problems, {short} ended early")
         sys.stdout.flush()
+        total_bad += bad
+    return total_bad
 
 
 # ----- regressions --------------------------------------------------------------
@@ -525,6 +533,7 @@ def run_regressions(args):
             failed += verdict == "FAIL"
         print(f"{verdict:6s} {name}: {r['bestmove']} {r['score']} | {extra}")
     print(f"failed: {failed}")
+    return failed
 
 
 # ----- main -------------------------------------------------------------------
@@ -591,8 +600,11 @@ def main():
     g.add_argument("--seed", type=int, default=1)
 
     args = ap.parse_args()
-    {"regressions": run_regressions, "mates": run_mates, "falsemates": run_falsemates, "draws": run_draws, "symmetry": run_symmetry,
-     "mirror": run_mirror, "tactics": run_tactics, "caps": run_caps}[args.cmd](args)
+    problems = {"regressions": run_regressions, "mates": run_mates, "falsemates": run_falsemates, "draws": run_draws,
+                "symmetry": run_symmetry, "mirror": run_mirror, "tactics": run_tactics, "caps": run_caps}[args.cmd](args)
+    # Only the commands that count problems return a number.
+    if isinstance(problems, int) and problems > 0:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

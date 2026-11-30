@@ -170,7 +170,7 @@ fn the_plan_term_is_capped_and_added_after_the_rules() {
                 };
                 let v = progress(&p, colour, plan, t);
                 assert!(v.abs() <= PLAN_TERM_CAP);
-                let pe = PlanEval { plan: Some((plan, t)), colour, permille: PLAN_EVAL_PERMILLE, opp: None };
+                let pe = PlanEval { plan: Some((plan, t)), colour, permille: 1000, opp: None };
                 let with = evaluate_with(&p, &params, &pe);
                 // Side to move's view: the planner's term with its sign.
                 let sign = if p.side_to_move() == colour { 1 } else { -1 };

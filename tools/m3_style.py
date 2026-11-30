@@ -14,8 +14,9 @@ commentary events); the others call it on demand.
 
 Loss (--loss): every family's personality-loss players play the neutral
 standard player of their family, 400 games each. Default set (--loss-set
-single): the six one-axis +2 players and the all-axes +2 and -2 players (the
-spec's eight); --loss-set both adds the six one-axis -2 players (fourteen).
+both, the spec's fourteen since 2026-11-30): the twelve one-axis +2 and -2
+players and the all-axes +2 and -2 players; --loss-set single leaves out the
+six one-axis -2 players (eight).
 Each must lose at most 50 Elo. Following the measurement rule a match is
 doubled while its 95% interval straddles -50, up to 1,600 games.
 
@@ -49,6 +50,11 @@ SIGNS = ((1, "+2"), (-1, "-2"))
 def personality_player(family, axis_values, label):
     profile = profiles.personality_player(f"{family}-{label}", family, axis_values)
     return measure.as_player(profile)
+
+
+# Spec "성향 손실" (2026-11-30): fourteen players, the one-axis +2 and -2
+# players and the all-axes +2 and -2 players.
+DEFAULT_LOSS_SET = "both"
 
 
 def loss_players(family, which):
@@ -253,8 +259,9 @@ def run_loss(ctx, args, names):
         len(all_games),
         extra=[
             ("측정한 가문", ", ".join(families.family_ko(n) for n in names)),
-            ("선수 구성", "축 하나만 +2인 6명과 여섯 축 모두 +2, 모두 −2인 2명 (8명)" if args.loss_set == "single"
-             else "축 하나만 ±2인 12명과 여섯 축 모두 +2, 모두 −2인 2명 (14명)"),
+            ("선수 구성", "축 하나만 +2인 6명과 여섯 축 모두 +2, 모두 −2인 2명 (8명, 명세의 14명이 아님)"
+             if args.loss_set == "single"
+             else "축 하나만 +2 또는 −2인 12명과 여섯 축 모두 +2, 모두 −2인 2명 (14명)"),
             ("대진", f"같은 가문의 성향 0 표준 선수와 {args.games}판에서 시작, 95% 구간이 −50에 걸치면 두 배씩 최대 "
              f"{measure.max_match_games(ctx.openings, args.max_games):,}판"),
         ],
@@ -264,7 +271,8 @@ def run_loss(ctx, args, names):
         "",
         f"- {len(verdicts)}명 가운데 {passed}명이 성향 0 선수에게 50 Elo 이하로 잃었습니다. 기준: 모두. {'통과' if passed == len(verdicts) else '미달'}.",
         "- 값은 성향 선수 쪽에서 본 Elo 차와 95% 구간입니다(음수가 잃은 것).",
-        "- 선수 구성은 명세의 \"8명\"을 축마다 +2 한 명으로 읽은 것이 기본값입니다(설계 문서 15절 질문 1). `--loss-set both`는 −2 선수도 둡니다.",
+        "- 선수 구성의 기본값은 명세의 14명입니다(2026-11-30 사용자 결정 12, `reports/m3-decisions.md`). "
+        "`--loss-set single`은 축 하나만 −2인 6명을 뺀 8명이라 명세 항목을 판정하지 못합니다.",
         "",
         "## 선수별 결과",
         "",
@@ -291,7 +299,8 @@ def main(argv=None):
     parser.add_argument("--axes", default=",".join(stylestats.AXES))
     parser.add_argument("--alpha", type=float, default=ALPHA)
     parser.add_argument("--loss", action="store_true", help="personality loss instead of the statistics")
-    parser.add_argument("--loss-set", default="single", choices=("single", "both"))
+    parser.add_argument("--loss-set", default=DEFAULT_LOSS_SET, choices=("single", "both"),
+                        help="loss players: both = the spec's 14 (default), single = 8 without the one-axis -2 players")
     parser.add_argument("--max-games", type=int, default=measure.MAX_MATCH_GAMES)
     args = parser.parse_args(argv)
     if args.family:

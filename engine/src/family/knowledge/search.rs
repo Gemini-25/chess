@@ -18,7 +18,13 @@
 //!    searched by `key = -eval(child) + min(0, see) (captures) + killer
 //!    bonus (20, 10) + history / 128`, ties in generation order.
 //!
-//! Stage 3 runs in positions of depth `KN_ORDER_MIN_DEPTH` (2) or more that
+//! That is the ordering of positions of depth 1 (`KN_ORDER_STAGES` = 3).
+//! In positions of depth 2 or more (`KN_ORDER_STAGES_DEEP` = 1) every move
+//! is evaluated first and the table move is still searched first; stage 2
+//! is gone there (reports/m3-decisions.md, decision 6 (b)). Pack levels 2
+//! and 3 keep the three stages at every depth.
+//!
+//! Stage 3 runs in positions of depth `KN_ORDER_MIN_DEPTH` (1) or more that
 //! are not in check (the pack moves the depth up, see `pack`); other
 //! positions use the cheap alpha-beta ordering. The quiet-move limit of the
 //! player's vision is applied to the ordered list, so a knowledge player
@@ -39,6 +45,7 @@ use crate::family::alphabeta::search::{
 use crate::family::common::tt::{score_from_tt, score_to_tt, Bound};
 use crate::family::{MATE_BOUND, MATE_SCORE, MAX_PLY};
 use crate::movegen::{generate_legal, MoveList, MAX_MOVES};
+use crate::tuning::{self, Knob};
 use crate::types::{Color, Move, PieceType, Square, NO_SQUARE};
 
 use super::pack::{
@@ -47,11 +54,23 @@ use super::pack::{
 };
 
 /// The evaluation ordering (stage 3) runs from this depth on (pack level
-/// 0 and 1; the pack moves it, `KN_ORDER_DEPTHS`).
-pub const KN_ORDER_MIN_DEPTH: i32 = 2;
+/// 0 and 1; the pack moves it, `KN_ORDER_DEPTHS`). Depth 1 since
+/// reports/m3-decisions.md, decision 6 (b): the positions next to the
+/// horizon are ordered by the evaluation too.
+pub const KN_ORDER_MIN_DEPTH: i32 = 1;
 /// Where stage 3 runs (a knob for the decision match, docs/m3-families.md
 /// 13).
 pub const KN_ORDER_NODES: OrderNodes = OrderNodes::All;
+/// Ordering stages before the evaluation in positions of depth 1
+/// (`KnowledgeConfig::stages`) and of depth 2 or more (`stages_deep`),
+/// pack levels 0 and 1 (decision 6 (b), chosen by screening matches):
+/// next to the horizon the table move and the good captures come first,
+/// deeper every move is evaluated before the first is searched.
+pub const KN_ORDER_STAGES: u8 = 3;
+pub const KN_ORDER_STAGES_DEEP: u8 = 1;
+/// Pack levels 2 and 3 keep the staged ordering at every depth (the pack
+/// trades ordering cost for depth).
+pub const KN_PACK_ORDER_STAGES: u8 = 3;
 /// Ordering bonus of the first and second killer move in stage 3.
 pub const KN_KILLER1_BONUS: i32 = 20;
 pub const KN_KILLER2_BONUS: i32 = 10;
@@ -65,6 +84,7 @@ pub const KN_CACHE_HASH_BYTES_PER_ENTRY: u64 = 64;
 
 /// The positions where stage 3 runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum OrderNodes {
     /// Every position of sufficient depth.
     All,
@@ -81,6 +101,14 @@ pub struct KnowledgeConfig {
     pub order_min_depth: i32,
     pub order_pv_min_depth: i32,
     pub order_nodes: OrderNodes,
+    /// Ordering stages before the evaluation in positions of depth 1
+    /// (`KN_ORDER_STAGES`): 3 the table move and the good captures come
+    /// first and stage 3 runs only when they did not cut; 2 only the table
+    /// move comes first; 1 every move is evaluated before the first is
+    /// searched (the table move is still searched first).
+    pub stages: u8,
+    /// The same for positions of depth 2 or more (`KN_ORDER_STAGES_DEEP`).
+    pub stages_deep: u8,
     /// Pack: the quiescence search of the pack (`knowledge_quiescence`)
     /// with quiet checks in its first this many plies (0: the alpha-beta
     /// quiescence search).
@@ -104,12 +132,32 @@ impl KnowledgeConfig {
     /// The settings of a player with family pack level `pack_level`.
     pub fn for_level(pack_level: u8) -> KnowledgeConfig {
         let level = pack_level.min(3);
-        let (order_min_depth, order_pv_min_depth) = KN_ORDER_DEPTHS[level as usize];
+        let (mut order_min_depth, mut order_pv_min_depth) = KN_ORDER_DEPTHS[level as usize];
+        if level <= 1 {
+            // Levels 0 and 1 use KN_ORDER_MIN_DEPTH (a screening knob).
+            let d = tuning::value(Knob::KnOrderDepth, KN_ORDER_MIN_DEPTH as i64) as i32;
+            (order_min_depth, order_pv_min_depth) = (d, d);
+        }
+        let order_nodes = match tuning::value(Knob::KnOrderNodes, KN_ORDER_NODES as i64) {
+            0 => OrderNodes::All,
+            _ => OrderNodes::PvAndAll,
+        };
+        let (stages, stages_deep) = if level <= 1 {
+            // Screening knobs, like the depth.
+            (
+                tuning::value(Knob::KnStages, KN_ORDER_STAGES as i64) as u8,
+                tuning::value(Knob::KnStagesDeep, KN_ORDER_STAGES_DEEP as i64) as u8,
+            )
+        } else {
+            (KN_PACK_ORDER_STAGES, KN_PACK_ORDER_STAGES)
+        };
         KnowledgeConfig {
             pack_level: level,
             order_min_depth,
             order_pv_min_depth,
-            order_nodes: KN_ORDER_NODES,
+            order_nodes,
+            stages,
+            stages_deep,
             qs_check_plies: KN_QS_CHECK_PLIES[level as usize],
             rfp: level >= 2,
             single_reply_ext: level >= 2,
@@ -527,12 +575,23 @@ impl<'r> Searcher<'_, KnowledgeTree<'r>> {
         // Moves before `front` are ordered already (stages 1 and 2); stage
         // 3 orders the rest when it is reached.
         let mut front = n;
-        if staged {
+        let stages = if depth >= 2 { cfg.stages_deep } else { cfg.stages };
+        if staged && stages <= 1 {
+            // Screening variant: every move is evaluated before the first
+            // is searched; the table move still goes first.
+            if !self.evaluate_rest(&list, &mut scores, 0, killers) {
+                return 0;
+            }
+            if let Some(t) = list.iter().position(|&m| m == tt_move) {
+                scores[t] = SCORE_TT_MOVE;
+            }
+        } else if staged {
             front = 0;
             for (i, &m) in list.iter().enumerate() {
                 scores[i] = if m == tt_move {
                     SCORE_TT_MOVE
-                } else if m.is_capture()
+                } else if stages >= 3
+                    && m.is_capture()
                     && !matches!(m.promotion(), Some(p) if p != PieceType::Queen)
                     && see(&self.pos, m) >= 0
                 {

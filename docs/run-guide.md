@@ -360,7 +360,7 @@ scripts/m2-measure.sh --quick --out /tmp/m2q       # 모든 단계를 장난감 
    - 측정 도구도 같은 것을 봅니다: 모음을 만든(확인한) 실행 파일, 심판 가문, 그리고 모음의 `meta` 에 적힌 심판 노드(`verified_final_nodes`, 확인한 적이 없으면 `final_nodes`)가 설정 파일 B의 8배인지입니다. `--base-budget` 으로 다른 B에서 두는 도구도 리그의 모음을 쓰므로 설정 파일의 B를 기준으로 봅니다.
 2. `repro`, `stability`, `stockfish-external`: 엔진과 실행기가 믿을 만한지 먼저 봅니다. 여기서 문제가 나와 엔진을 고치면 강도 측정은 모두 다시 해야 하기 때문입니다.
 3. `band`, `sensitivity`, `talent`: 강도 측정입니다. `talent` 는 `--limit` 을 함께 주어 재능 사다리와 한계 측정을 한 번에 합니다.
-4. `referee`: 마지막입니다. 다른 데이터베이스(`data/m2/*.sqlite`)에서 기권·무승부 판정이 난 판을 뽑아 끝까지 다시 두므로, 앞 단계의 판이 많을수록 좋습니다.
+4. `referee`: 마지막입니다. 다른 데이터베이스(`data/m2/*.sqlite`, `data/m3/*.sqlite`)에서 기권·무승부 판정이 난 판을 뽑아 끝까지 다시 두므로, 앞 단계의 판이 많을수록 좋습니다. 무승부 판정은 지금 판정 기준(두 선수 ±1폰, 16수)으로 둔 판만 셉니다.
 
 동시 경기 수: `--jobs` 를 주지 않으면 논리 코어 수 − 1입니다. `stockfish-external` 은 한 판에 엔진 둘을 띄우고 실제 시계 판도 있어서 언제나 2판씩 둡니다.
 
@@ -405,9 +405,9 @@ scripts/check.sh --full --keep-going   # 실패해도 끝까지
 
 | 단계 | 명령 | 모드 | 여기서 걸린 시간 |
 |---|---|---|---|
-| `cargo-test` | `cargo test --release` (engine/) | 빠름, 전체 | 마일스톤 3 병합 뒤 546개(무시 10개). `-j 2` 로 처음 빌드 포함 약 3분 반 |
+| `cargo-test` | `cargo test --release` (engine/) | 빠름, 전체 | 564개(무시 10개, 2026-11-30 지식형·계획형 결정 6·7·11 뒤). `-j 2` 로 처음 빌드 포함 약 3분 반. 선별 빌드는 `cargo test --release --features tuning --target-dir target/tuning` 로 따로 돌립니다(같은 564개) |
 | `clippy` | `cargo clippy --release --all-targets -- -D warnings` (설치돼 있을 때만) | 빠름, 전체 | 3~4초, 다시 1초 미만. 경고 0건 |
-| `runner-tests` | `python -m unittest discover -s tests` (league/) | 빠름, 전체 | 35~40초, 318개 |
+| `runner-tests` | `python -m unittest discover -s tests` (league/) | 빠름, 전체 | 35~40초, 334개(2026-11-30 무승부 판정 기준 변경, 선별 도구, MCTS 마무리·두 선수 대국 도구 뒤) |
 | `mcts-tables` | `tools/gen_mcts_tables.py --check` (MCTS 점수 눈금 표가 엔진 소스와 같은지) | 빠름, 전체 | 1초 미만 |
 | `perft-report` | `tools/perft_report.py --out <로그 폴더>/m1-perft.md` | 전체 | 3~4초, 32개 모두 일치 |
 | `rules-cases` | `tools/rules_cases.py` | 전체 | 38초, 78,809개 |

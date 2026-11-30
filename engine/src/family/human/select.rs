@@ -10,6 +10,7 @@
 //! forced     = forced_tac + the first HUM_MAX_CHECKS checks
 //! quiet_pool = every other move (later checks keep their +90 in `cheap`)
 //! candidates = forced + table move + the K best of quiet_pool by `cheap`
+//!              (+ the bare-king term, `bare_king_gain`)
 //! ```
 //!
 //! In check every move is a candidate. Ties in `cheap` and `forced_order`
@@ -18,8 +19,9 @@
 
 use crate::attacks::{bishop_attacks, king_attacks, knight_attacks, pawn_attacks, queen_attacks, rook_attacks};
 use crate::bitboard::{bit, bits, Bitboard};
+use crate::eval::endgame::{bare_king_bonus, bare_king_bonus_after};
 use crate::eval::see::SEE_VALUE;
-use crate::eval::{see, Score};
+use crate::eval::{see, EvalParams, Rule, Score};
 use crate::family::alphabeta::ordering::History;
 use crate::movegen::{MoveList, MAX_MOVES};
 use crate::position::Position;
@@ -30,6 +32,10 @@ use crate::types::{Color, Move, PieceType, Square};
 pub const HUM_MAX_CHECKS: usize = 3;
 /// The root looks at this many more quiet moves than an inner position.
 pub const HUM_ROOT_EXTRA: usize = 2;
+/// The bare-king term of the cheap score is on for a player who knows
+/// endgame rule 4 (reports/m3-decisions.md, decision 8; the screening
+/// build's knob `human.bare_king` can switch it off).
+pub const HUM_BARE_KING_TERM: bool = true;
 /// From this halfmove clock on (the last 20 plies before the fifty-move
 /// draw) every root move that resets the clock is a root candidate.
 pub const HUM_FIFTY_ALERT_PLIES: u32 = 80;
@@ -79,6 +85,8 @@ pub const CHEAP_UNDER_PROMOTION: i32 = -500;
 pub const CHEAP_HISTORY_DIVISOR: i32 = 64;
 /// `forced_order` bonus of a queen promotion.
 pub const FORCED_QUEEN_PROMOTION: i32 = 800;
+/// Bare-king term: a quiet move that stalemates the bare king.
+pub const CHEAP_STALEMATE: i32 = -1000;
 
 /// Number of quiet candidates K of a vision level: 2 at vision 1, 5 at 10,
 /// 8 at 20 (1-2: 2, 3-5: 3, 6-8: 4, 9-12: 5, 13-15: 6, 16-18: 7, 19-20: 8).
@@ -111,6 +119,61 @@ pub struct CheapCtx<'a> {
     pub history: &'a History,
     /// Killer moves of the ply (`Move::NULL` when empty).
     pub killers: [Move; 2],
+    /// The bare-king rules (4 and 16) of the player's evaluation, 0 when
+    /// the bare-king term is off (`bare_king_rules`).
+    pub bare_king: u32,
+}
+
+/// The rules of `eval` the bare-king term follows: endgame rules 4 (mate
+/// with queen, rook or more) and 16 (bishop and knight) as far as the
+/// player knows them; 0 for a player who does not know rule 4 (endgame
+/// below 5, the endgame flaw of a talent) and in screening builds with
+/// the knob `human.bare_king=0`.
+pub fn bare_king_rules(eval: &EvalParams) -> u32 {
+    if crate::tuning::value(crate::tuning::Knob::HuBareKing, HUM_BARE_KING_TERM as i64) == 0 {
+        return 0;
+    }
+    known_bare_king_rules(eval)
+}
+
+/// The bare-king rules (4 and 16) `eval` knows, 0 without rule 4 (no
+/// knob; the MCTS priors use it too).
+pub fn known_bare_king_rules(eval: &EvalParams) -> u32 {
+    let rules = eval.rules & (Rule::MateBareKing.bit() | Rule::BishopKnightMate.bit());
+    if rules & Rule::MateBareKing.bit() == 0 {
+        0
+    } else {
+        rules
+    }
+}
+
+/// True when one side has nothing but its king.
+pub(crate) fn has_bare_king(pos: &Position) -> bool {
+    [Color::White, Color::Black].iter().any(|&c| pos.color_bb(c) == pos.pieces(c, PieceType::King))
+}
+
+/// The bare-king term of the cheap score (reports/m3-decisions.md,
+/// decision 8). While rule 4 or 16 applies, a quiet move gains what it
+/// changes in the rule's bonus, from the mover's point of view: the
+/// attacker's king steps closer, the bare king loses squares, or (for the
+/// bare king) the reverse. A move after which the rule no longer applies
+/// gains nothing; a move that stalemates the bare king gets
+/// `CHEAP_STALEMATE`. The bonus after the move is computed on the
+/// bitboards of `pos` (`bare_king_bonus_after`): the move is not made, so
+/// the term costs no node.
+pub(crate) fn bare_king_gain(pos: &Position, m: Move, rules: u32, attacker: Color, before: i32) -> i32 {
+    let mover = pos.side_to_move();
+    match bare_king_bonus_after(pos, m, rules) {
+        Some((a, Some(v))) if a == attacker => {
+            if mover == attacker {
+                v - before
+            } else {
+                before - v
+            }
+        }
+        Some((a, None)) if a == attacker && mover == attacker => CHEAP_STALEMATE,
+        _ => 0,
+    }
 }
 
 /// Squares a piece of type `pt` and colour `us` on `sq` attacks.
@@ -139,7 +202,7 @@ fn relative(us: Color, sq: Square) -> usize {
 /// destination, when one of them is undefended or worth more than the
 /// moving piece: `min(150, (v - value(P) / 2) / 4)` for the most valuable
 /// such victim `v`, never below 0.
-fn threat_gain(pos: &Position, m: Move, pt: PieceType, landing: PieceType) -> i32 {
+pub(crate) fn threat_gain(pos: &Position, m: Move, pt: PieceType, landing: PieceType) -> i32 {
     let us = pos.side_to_move();
     let them = us.flip();
     let from = m.from_sq();
@@ -177,7 +240,7 @@ fn threat_gain(pos: &Position, m: Move, pt: PieceType, landing: PieceType) -> i3
 /// Half the moving piece's value when it stands attacked by a cheaper
 /// piece (or attacked and undefended) and its destination is safe by the
 /// exchange evaluation; else 0.
-fn escape_gain(pos: &Position, m: Move, pt: PieceType, see_value: i32) -> i32 {
+pub(crate) fn escape_gain(pos: &Position, m: Move, pt: PieceType, see_value: i32) -> i32 {
     if pt == PieceType::King || see_value < 0 {
         return 0;
     }
@@ -375,6 +438,14 @@ pub fn select(pos: &Position, list: &MoveList, ctx: &CheapCtx<'_>, width: Width,
         let i = p as usize;
         cheap_key[i] = cheap(pos, moves[i], ctx, gc[i], see_v[i]);
     }
+    if ctx.bare_king != 0 && np > 0 && has_bare_king(pos) {
+        if let Some((attacker, Some(before))) = bare_king_bonus(pos, ctx.bare_king) {
+            for &p in &pool[..np] {
+                let i = p as usize;
+                cheap_key[i] += bare_king_gain(pos, moves[i], ctx.bare_king, attacker, before);
+            }
+        }
+    }
     sort_desc(&mut pool[..np], &cheap_key);
     // Forced moves: the good ones by forced_order, then the bad by SEE.
     forced[..nf].sort_unstable();
@@ -431,7 +502,6 @@ pub fn select(pos: &Position, list: &MoveList, ctx: &CheapCtx<'_>, width: Width,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::EvalParams;
     use crate::movegen::generate_legal;
 
     fn legal(pos: &Position) -> MoveList {
@@ -444,7 +514,7 @@ mod tests {
         let pos = Position::from_fen(fen).unwrap();
         let eval = EvalParams::standard();
         let history = History::new();
-        let ctx = CheapCtx { pst: &eval.pst, phase: phase(&pos), history: &history, killers: [Move::NULL; 2] };
+        let ctx = CheapCtx { pst: &eval.pst, phase: phase(&pos), history: &history, killers: [Move::NULL; 2], bare_king: 0 };
         let tt_move = if tt.is_empty() { Move::NULL } else { pos.parse_uci_move(tt).unwrap() };
         let list = legal(&pos);
         let sel = select(&pos, &list, &ctx, Width { k, max_checks: HUM_MAX_CHECKS, all: pos.in_check() }, tt_move);
@@ -560,7 +630,7 @@ mod tests {
         let p = Position::from_fen("8/8/8/3k4/8/8/8/K7 w - - 0 1").unwrap();
         let eval = EvalParams::standard();
         let history = History::new();
-        let ctx = CheapCtx { pst: &eval.pst, phase: phase(&p), history: &history, killers: [Move::NULL; 2] };
+        let ctx = CheapCtx { pst: &eval.pst, phase: phase(&p), history: &history, killers: [Move::NULL; 2], bare_king: 0 };
         let list = legal(&p);
         let sel = select(&p, &list, &ctx, Width { k: 10, max_checks: HUM_MAX_CHECKS, all: false }, Move::NULL);
         let scores: Vec<i32> = sel.candidates().iter().map(|&m| cheap(&p, m, &ctx, false, see(&p, m))).collect();
@@ -581,7 +651,7 @@ mod tests {
         // gets half its value.
         let pos = Position::from_fen("4k3/8/8/3p4/4N3/8/8/4K3 w - - 0 1").unwrap();
         let attacked = Position::from_fen("4k3/8/5p2/8/4N3/8/8/4K3 w - - 0 1").unwrap();
-        let ctx = |p: &Position| CheapCtx { pst: &eval.pst, phase: phase(p), history: &history, killers: [Move::NULL; 2] };
+        let ctx = |p: &Position| CheapCtx { pst: &eval.pst, phase: phase(p), history: &history, killers: [Move::NULL; 2], bare_king: 0 };
         let flee = |p: &Position| {
             let m = p.parse_uci_move("e4c3").unwrap();
             cheap(p, m, &ctx(p), p.gives_check(m), see(p, m))
@@ -619,5 +689,111 @@ mod tests {
         let promo = Position::from_fen("8/2P5/8/8/8/5k2/8/4K3 w - - 0 1").unwrap();
         let q = promo.parse_uci_move("c7c8q").unwrap();
         assert_eq!(forced_order(&promo, q, see(&promo, q), promo.gives_check(q)), see(&promo, q) + 800);
+    }
+
+    fn select_with(pos: &Position, k: usize, bare_king: u32) -> Selection {
+        let eval = EvalParams::standard();
+        let history = History::new();
+        let ctx = CheapCtx { pst: &eval.pst, phase: phase(pos), history: &history, killers: [Move::NULL; 2], bare_king };
+        let width = Width { k, max_checks: HUM_MAX_CHECKS, all: pos.in_check() };
+        select(pos, &legal(pos), &ctx, width, Move::NULL)
+    }
+
+    #[test]
+    fn bare_king_term_follows_endgame_knowledge() {
+        use crate::eval::{GroupWeights, Personality};
+        let rules = |e: u8| bare_king_rules(&EvalParams::new(10, e, &Personality::NEUTRAL, &GroupWeights::NEUTRAL));
+        // Rule 4 is the fourth rule: endgame 5 knows it, endgame 4 does not.
+        assert_eq!(rules(1), 0);
+        assert_eq!(rules(4), 0);
+        assert_eq!(rules(5), Rule::MateBareKing.bit());
+        assert_eq!(rules(10), Rule::MateBareKing.bit());
+        assert_eq!(rules(20), Rule::MateBareKing.bit() | Rule::BishopKnightMate.bit());
+        assert_eq!(bare_king_rules(&EvalParams::standard()), Rule::MateBareKing.bit());
+    }
+
+    #[test]
+    fn bare_king_gain_is_the_change_of_the_rule_bonus() {
+        let rules = Rule::MateBareKing.bit();
+        for fen in [
+            "8/3K4/8/3k4/8/4R3/8/8 w - - 0 1",
+            "8/3K4/8/3k4/8/4R3/8/8 b - - 0 1",
+            "8/8/2k5/5K2/8/4Q3/8/8 w - - 0 1",
+            "8/8/8/8/8/2K5/7R/k7 w - - 0 1",
+            "7k/8/8/8/8/8/2q5/K7 b - - 0 1",
+        ] {
+            let pos = Position::from_fen(fen).unwrap();
+            let Some((attacker, Some(before))) = bare_king_bonus(&pos, rules) else {
+                panic!("rule 4 does not apply to {fen}");
+            };
+            for &m in legal(&pos).as_slice() {
+                let gain = bare_king_gain(&pos, m, rules, attacker, before);
+                let mut after = pos.clone();
+                after.make_move(m);
+                let expected = match bare_king_bonus(&after, rules) {
+                    Some((_, Some(v))) if pos.side_to_move() == attacker => v - before,
+                    Some((_, Some(v))) => before - v,
+                    Some((_, None)) => CHEAP_STALEMATE,
+                    None => 0,
+                };
+                assert_eq!(gain, expected, "{fen} {m}");
+            }
+        }
+        // The attacker's king steps closer: a gain; the bare king steps
+        // toward the centre: a gain for the bare king.
+        let pos = Position::from_fen("8/1K6/5k2/8/8/8/6R1/8 w - - 0 1").unwrap();
+        let (a, before) = (Color::White, bare_king_bonus(&pos, rules).unwrap().1.unwrap());
+        let closer = pos.parse_uci_move("b7c6").unwrap();
+        assert!(bare_king_gain(&pos, closer, rules, a, before) > 0);
+        let away = pos.parse_uci_move("b7a8").unwrap();
+        assert!(bare_king_gain(&pos, away, rules, a, before) < 0);
+        let black = Position::from_fen("8/8/8/8/8/2K5/7R/k7 b - - 0 1").unwrap();
+        let before = bare_king_bonus(&black, rules).unwrap().1.unwrap();
+        let out = black.parse_uci_move("a1b1").unwrap();
+        assert!(bare_king_gain(&black, out, rules, Color::White, before) > 0);
+    }
+
+    #[test]
+    fn a_stalemating_move_is_dropped() {
+        // Rh2-b2 takes a2 and b1 from the king on a1 without check.
+        let pos = Position::from_fen("8/8/8/8/8/2K5/7R/k7 w - - 0 1").unwrap();
+        let rules = Rule::MateBareKing.bit();
+        let stalemate = pos.parse_uci_move("h2b2").unwrap();
+        let before = bare_king_bonus(&pos, rules).unwrap().1.unwrap();
+        assert_eq!(bare_king_gain(&pos, stalemate, rules, Color::White, before), CHEAP_STALEMATE);
+        let sel = select_with(&pos, 8, rules);
+        assert!(!sel.candidates().contains(&stalemate));
+        assert_eq!(sel.dropped().last(), Some(&stalemate), "lowest cheap score");
+    }
+
+    #[test]
+    fn bare_king_term_picks_progress_at_low_vision() {
+        // A position the vision-1 human used to draw by the fifty-move rule
+        // (reports/m3-decisions.md, decision 8): with two quiet candidates,
+        // both make progress by the rule's measure.
+        let rules = Rule::MateBareKing.bit();
+        for fen in ["8/3K4/8/3k4/8/4R3/8/8 w - - 0 1", "8/1K6/5k2/8/8/8/6R1/8 w - - 0 1", "8/8/8/3k4/8/8/3K4/3R4 w - - 0 1"] {
+            let pos = Position::from_fen(fen).unwrap();
+            let before = bare_king_bonus(&pos, rules).unwrap().1.unwrap();
+            let sel = select_with(&pos, 2, rules);
+            let quiet: Vec<Move> =
+                sel.candidates().iter().copied().filter(|&m| !is_forced_tactic(m) && !pos.gives_check(m)).collect();
+            assert!(!quiet.is_empty(), "{fen}");
+            for m in quiet {
+                let gain = bare_king_gain(&pos, m, rules, Color::White, before);
+                assert!(gain > 0, "{fen}: candidate {m} gains {gain}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_bare_king_term_with_material_on_both_sides() {
+        for fen in ["8/3K4/8/3k4/3p4/4R3/8/8 w - - 0 1", "r3k3/8/8/8/8/8/8/4K2R w - - 0 1", crate::START_FEN] {
+            let pos = Position::from_fen(fen).unwrap();
+            let on = select_with(&pos, 3, Rule::MateBareKing.bit());
+            let off = select_with(&pos, 3, 0);
+            assert_eq!(on.moves[..on.len], off.moves[..off.len], "{fen}");
+            assert_eq!(on.main, off.main);
+        }
     }
 }

@@ -271,6 +271,7 @@ fn book_moves_and_the_referee_leave_the_tables_alone() {
 
 #[test]
 fn the_pack_check_spends_every_node() {
+    let (mut checked, mut kept_all) = (0, 0);
     for level in 1..=3u8 {
         let prof = packed(level);
         for fen in [MIDDLEGAME, IQP, OVERRULED] {
@@ -279,18 +280,70 @@ fn the_pack_check_spends_every_node() {
                 let r = run(&mut p, &prof, &pos(fen), &Limits::nodes(n));
                 assert_eq!(r.nodes, n, "pack {level} {fen} nodes {n}");
                 let last = p.last_search();
-                if extra(&r, "plan").map(|v| v.starts_with("none")) == Some(false) {
+                assert_eq!(last.plan_nodes + last.check_nodes, n);
+                if last.checked {
+                    // The plan entered B's decision: B stopped at its cap
+                    // and the check spent the rest.
+                    checked += 1;
                     let b_cap = plan_search_cap(n, level);
                     assert!(last.plan_nodes <= b_cap, "{} > {b_cap}", last.plan_nodes);
-                    assert_eq!(last.plan_nodes + last.check_nodes, n);
                     let share = PLAN_CHECK_SHARE_PERMILLE[level as usize];
                     assert!(last.check_nodes * 1000 >= (n * share).saturating_sub(1000), "{}", last.check_nodes);
+                } else {
+                    // No check: B kept every node.
+                    assert_eq!(last.check_nodes, 0);
+                    kept_all += (n >= 50) as u32;
                 }
-                assert!(extra(&r, "plancheck").is_some());
+                // The line tells whether the check ran.
+                let line = extra(&r, "plancheck").unwrap();
+                assert_eq!(line.starts_with("skipped "), !last.checked, "{line}");
                 assert_eq!(report::check(&r.extras), Ok(()), "{:?}", r.extras);
             }
         }
     }
+    assert!(checked > 0 && kept_all > 0, "checked {checked}, plan search alone {kept_all}");
+}
+
+#[test]
+fn the_check_runs_only_where_the_plan_entered_the_decision() {
+    // Pack 1 against pack 0 (same tables: Hash 16 is far above the table
+    // of B 2000): where no check runs, B kept every node and its search
+    // is the pack-0 search, line for line; where the check runs, B's best
+    // got the root bonus in a position that is not decided.
+    let (mut same, mut checked) = (0, 0);
+    let fens = [
+        MIDDLEGAME,
+        IQP,
+        OVERRULED,
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "r1bq1rk1/pp2ppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/R3KB1R w KQ - 3 9",
+        "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+        "2r3k1/pp3ppp/2n1b3/3p4/3P4/2PB1N2/P4PPP/R5K1 b - - 4 20",
+    ];
+    for fen in fens {
+        for n in [3000u64, 8000, 20_000] {
+            let position = pos(fen);
+            let mut p = Planner::new();
+            let r = run(&mut p, &packed(1), &position, &Limits::nodes(n));
+            let last = p.last_search();
+            let mut q = Planner::new();
+            let plain = run(&mut q, &standard(), &position, &Limits::nodes(n));
+            if last.checked {
+                checked += 1;
+                let plan = p.plan_state(position.side_to_move()).current.map(|h| (h.plan, h.target));
+                let (best, score) = last.plan_best;
+                assert!(search::gets_root_bonus(&position, plan, best), "{fen} {n}: {}", best.to_uci());
+                assert!(!search::decided(score), "{fen} {n}: {score}");
+                assert!(last.plan_nodes <= plan_search_cap(n, 1));
+            } else {
+                same += 1;
+                assert_eq!(last.plan_nodes, n, "{fen} {n}");
+                assert_eq!((r.best_move, r.score, &r.pv), (plain.best_move, plain.score, &plain.pv), "{fen} {n}");
+                assert_eq!(extra(&r, "style"), extra(&plain, "style"));
+            }
+        }
+    }
+    assert!(same > 0 && checked > 0, "same {same}, checked {checked}");
 }
 
 #[test]
@@ -323,13 +376,14 @@ fn no_check_without_a_plan_or_with_a_single_move() {
     let r = run(&mut p, &prof, &pos("8/8/4k3/8/8/4K3/4P3/8 w - - 0 1"), &Limits::nodes(3000));
     assert_eq!(plan_field(&r, "plan"), "none");
     assert_eq!(plan_field(&r, "plantarget"), "-");
-    assert_eq!(extra(&r, "plancheck"), Some("kept oppplan=-"));
+    assert_eq!(extra(&r, "plancheck"), Some("skipped oppplan=-"));
     assert_eq!(p.last_search().check_nodes, 0);
     assert_eq!(r.nodes, 3000);
     // A single legal move.
     let r = run(&mut p, &prof, &pos("r1bqkbnr/pppp1Qpp/2n5/4p3/4P3/8/PPPP1PPP/RNB1KBNR b KQkq - 0 4"), &Limits::nodes(3000));
     assert_eq!(r.best_move.map(|m| m.to_uci()).as_deref(), Some("e8f7"));
     assert_eq!(p.last_search().check_nodes, 0);
+    assert_eq!(extra(&r, "plancheck"), Some("skipped oppplan=-"));
 }
 
 #[test]

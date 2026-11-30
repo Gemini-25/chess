@@ -324,6 +324,17 @@ pub trait TreePolicy: Sized {
     fn style_node_cap(s: &Searcher<'_, Self>) -> u64 {
         s.node_limit / STYLE_PASS_BUDGET_DIVISOR
     }
+
+    /// Called once the node count reaches the node limit, before the
+    /// search stops: a policy may raise the limit (`Searcher::node_limit`)
+    /// and return true, and the search goes on as if the higher limit had
+    /// been set from the start (the planner's pack: the plan search keeps
+    /// the check's share when no check will follow). The default keeps
+    /// the limit; it is a constant, so the other policies pay nothing.
+    #[inline(always)]
+    fn extend_node_limit(_s: &mut Searcher<'_, Self>) -> bool {
+        false
+    }
 }
 
 /// The alpha-beta family's tree: the normal search, or the pack search when
@@ -427,6 +438,18 @@ impl<'a> Searcher<'a, AlphaBetaTree> {
         } else {
             self.quiescence(ply, 0, NO_SQUARE, alpha, beta)
         }
+    }
+
+    /// Quiescence search of the current position that skips captures
+    /// losing material by SEE outside check (`embedded`: the MCTS leaves'
+    /// lever C). It is the pack's quiescence search with that feature
+    /// alone; the searcher's own features are restored afterwards.
+    pub fn qsearch_see_here(&mut self, ply: usize, alpha: i32, beta: i32) -> i32 {
+        let saved = self.pack;
+        self.pack = PackFeatures { qs_see: true, ..PackFeatures::NONE };
+        let v = self.pack_quiescence(ply, 0, NO_SQUARE, alpha, beta);
+        self.pack = saved;
+        v
     }
 
     /// Alpha-beta search of the current position to `depth` (`embedded`).
@@ -627,6 +650,9 @@ impl<'a, T: TreePolicy> Searcher<'a, T> {
     #[inline]
     pub(crate) fn may_enter_node(&mut self) -> bool {
         if self.nodes >= self.node_limit {
+            if self.stop.is_none() && T::extend_node_limit(self) && self.nodes < self.node_limit {
+                return true;
+            }
             if self.stop.is_none() {
                 self.stop = Some(StopReason::Nodes);
             }

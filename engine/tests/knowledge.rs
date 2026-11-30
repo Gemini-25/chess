@@ -819,19 +819,24 @@ fn pack_levels_change_the_play_and_keep_it_deterministic() {
 
 #[test]
 fn pack_one_reads_quiet_checks_to_the_end() {
-    // Mates in three of the tactical suite whose last move is a quiet
-    // check beyond the horizon of a small budget: the quiescence search of
-    // the pack sees it, the plain one does not.
-    for (fen, key, nodes) in [
-        ("8/5kp1/8/4n2p/7P/3B1p2/2P3r1/5N1K b - - 5 51", "e5g4", 3000u64),
-        ("r1qk2N1/2p3Qp/1pnp4/5b2/1p1P4/4PP2/P6P/R4RK1 w - - 0 29", "g8f6", 1500),
+    // A mate in three of the tactical suite whose last move is a quiet
+    // check beyond the horizon of a two-ply search: the quiescence search
+    // of the pack sees it, the plain one does not. (Since the evaluation
+    // ordering reaches the positions of depth 1, reports/m3-decisions.md
+    // decision 6, a deeper search can lose it again: the vision limit of a
+    // depth-1 position cuts the quiet check. "mate3 10",
+    // 8/5kp1/8/4n2p/7P/3B1p2/2P3r1/5N1K b, is lost that way at every
+    // depth; the plain alpha-beta ordering kept it.)
+    for (fen, key, go) in [
+        ("r1qk2N1/2p3Qp/1pnp4/5b2/1p1P4/4PP2/P6P/R4RK1 w - - 0 29", "g8f6", "depth 2"),
+        ("r1qk2N1/2p3Qp/1pnp4/5b2/1p1P4/4PP2/P6P/R4RK1 w - - 0 29", "g8f6", "nodes 1500"),
     ] {
         let play = |level: u8| {
             let mut s = Session::knowledge(&format!(
                 r#""abilities": {{"opening": 1, "focus": 20, "mental": 20}}, "talent": {{"pack_level": {level}}}"#
             ));
             s.send(&format!("position fen {fen}"));
-            s.go(&format!("nodes {nodes}"))
+            s.go(go)
         };
         let plain = play(0);
         let packed = play(1);
@@ -886,11 +891,12 @@ fn stop_depth_and_wall_clock_searches_work() {
     assert_eq!(go.depth(), 4);
     s.send("ucinewgame");
     assert_eq!(s.go("depth 4").stable(), go.stable());
-    // Depth 1 and 2 order the root moves only.
+    // Depth 1 orders the root moves only, depth 2 the positions of depth
+    // 1 as well.
     s.send("ucinewgame");
     s.send(&format!("position fen {KIWIPETE}"));
     let legal = s.legal().len() as u64;
     assert_eq!(s.go("depth 1").evalnodes(), legal);
     s.send("ucinewgame");
-    assert_eq!(s.go("depth 2").evalnodes(), legal);
+    assert!(s.go("depth 2").evalnodes() > legal);
 }

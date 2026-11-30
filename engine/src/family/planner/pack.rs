@@ -18,6 +18,14 @@
 //! | 3     | check share 333 permille, margin 40 cp, the opponent's term in |
 //! |       | full, plans reviewed every 2 own moves                         |
 //!
+//! The check runs only where the plan entered B's decision
+//! (`PLAN_CHECK_NARROW`, reports/m3-decisions.md decision 11 (b)): when B
+//! reaches its cap, its best root move so far got the root bonus and its
+//! score is below `PLAN_CHECK_DECIDED_CP` (1000) either way. Otherwise B
+//! goes on to the whole allowance (`PlannerTree::extend_node_limit`, the
+//! search continues as if it had never been capped) and there is no check.
+//! With a wall clock (no node cap) the same test is made on B's result.
+//!
 //! No check runs (and B keeps the whole allowance) for book moves, the
 //! referee, a single legal move and a move without a plan; all four are
 //! known before the search. A is the alpha-beta normal search (`CheckTree`
@@ -28,6 +36,7 @@
 use crate::family::alphabeta::search::{IterNext, Searcher, TreePolicy, INFINITY};
 use crate::family::common::driver::{Override, StopReason};
 use crate::family::MATE_BOUND;
+use crate::tuning::{self, Knob};
 use crate::types::{Move, Square};
 
 /// Permille of the allowance the check gets (B the rest), by pack level.
@@ -35,14 +44,22 @@ pub const PLAN_CHECK_SHARE_PERMILLE: [u64; 4] = [0, 250, 250, 333];
 /// The chosen move is wrong when A scores it more than this below A's
 /// best (centipawns), by pack level.
 pub const PLAN_WRONG_MARGIN_CP: [i32; 4] = [0, 60, 50, 40];
-/// Own moves an overruled plan is not chosen again.
-pub const PLAN_BAN_MOVES: u32 = 4;
+/// Own moves an overruled plan is not chosen again: 1, the next own move
+/// (4 before reports/m3-decisions.md, decision 11 (b); 0 and 1 were
+/// screened with the narrowed check, 1 did better).
+pub const PLAN_BAN_MOVES: u32 = 1;
+/// The check runs only on moves where the plan entered the plan search's
+/// decision (`search::plan_decided`); on the other moves the plan search
+/// keeps the check's share (reports/m3-decisions.md, decision 11 (b)).
+/// False: the check of every move with a plan (the first design).
+pub const PLAN_CHECK_NARROW: bool = true;
 /// Weight of the opponent's plan term (permille), by pack level.
 pub const PLAN_OPP_PERMILLE: [i32; 4] = [0, 0, 500, 1000];
 
 /// Node cap of the plan search B when the check follows.
 pub fn plan_search_cap(allowance: u64, pack_level: u8) -> u64 {
-    let share = PLAN_CHECK_SHARE_PERMILLE[pack_level.min(3) as usize] as u128;
+    let level = pack_level.min(3) as usize;
+    let share = tuning::value_at(Knob::PlCheckShare, level, PLAN_CHECK_SHARE_PERMILLE[level] as i64) as u128;
     (allowance as u128 * (1000 - share) / 1000) as u64
 }
 
@@ -104,10 +121,28 @@ pub struct Verdict {
 }
 
 /// The most the plan can move B's preference between two root moves: the
-/// plan term at both ends (`PLAN_TERM_CAP` each way) and the root bonus.
+/// plan term at both ends (`PLAN_TERM_CAP` each way, times the plan weight
+/// when it is above 1000 permille) and the root bonus.
 /// When B prefers the chosen move to A's best by more than this, the plan
 /// cannot explain it: B, the deeper search, saw something A did not.
-pub const PLAN_MAX_BIAS_CP: i32 = 2 * crate::eval::plan::PLAN_TERM_CAP + super::search::PLAN_ROOT_BONUS_CP;
+pub const PLAN_MAX_BIAS_CP: i32 = bias_bound(crate::eval::plan::PLAN_EVAL_PERMILLE, super::search::PLAN_ROOT_BONUS_CP);
+
+/// The bound for plan weight `permille` (below 1000 counted as 1000) and
+/// root bonus `bonus`.
+const fn bias_bound(permille: i32, bonus: i32) -> i32 {
+    let permille = if permille > 1000 { permille } else { 1000 };
+    2 * crate::eval::plan::PLAN_TERM_CAP * permille / 1000 + bonus
+}
+
+/// `PLAN_MAX_BIAS_CP` for the plan weight and root bonus in use: the same
+/// constant in league builds; screening builds follow the knobs
+/// `planner.eval_permille` (above 1000 the term reaches further) and
+/// `planner.root_bonus`.
+pub fn max_bias_cp() -> i32 {
+    let permille = tuning::value(Knob::PlEvalPermille, crate::eval::plan::PLAN_EVAL_PERMILLE as i64) as i32;
+    let bonus = tuning::value(Knob::PlRootBonus, super::search::PLAN_ROOT_BONUS_CP as i64) as i32;
+    bias_bound(permille, bonus)
+}
 
 /// The decision on the chosen move `chosen` (score `chosen_score` in the
 /// plan search B) from the record of A (see the module documentation):
@@ -132,7 +167,7 @@ pub fn judge(
     if record.depth == 0 || *best == chosen || chosen_score > MATE_BOUND {
         return None;
     }
-    let refuted_by_b = best_in_b.is_none_or(|b| b < chosen_score.saturating_sub(PLAN_MAX_BIAS_CP));
+    let refuted_by_b = best_in_b.is_none_or(|b| b < chosen_score.saturating_sub(max_bias_cp()));
     if refuted_by_b {
         return None;
     }
@@ -197,9 +232,14 @@ mod tests {
             best: Some((mv("e2e4"), -70, vec![mv("e2e4")])),
             roots: vec![(mv("e2e4"), -70), (mv("a2a3"), -446)],
         };
-        assert_eq!(PLAN_MAX_BIAS_CP, 260);
-        assert!(judge(&record, mv("a2a3"), -518, Some(-518 - 260), 60).is_some());
-        assert_eq!(judge(&record, mv("a2a3"), -518, Some(-518 - 261), 60), None);
+        // The plan term at both ends (3 x 120 each way) and the root bonus.
+        assert_eq!(PLAN_MAX_BIAS_CP, 770);
+        assert_eq!(bias_bound(1000, 20), 260);
+        assert_eq!(bias_bound(500, 20), 260);
+        // Without screening knobs the run-time bound is the constant.
+        assert_eq!(max_bias_cp(), PLAN_MAX_BIAS_CP);
+        assert!(judge(&record, mv("a2a3"), -518, Some(-518 - 770), 60).is_some());
+        assert_eq!(judge(&record, mv("a2a3"), -518, Some(-518 - 771), 60), None);
         assert_eq!(judge(&record, mv("a2a3"), -518, Some(-crate::family::MATE_SCORE + 4), 60), None);
         assert_eq!(judge(&record, mv("a2a3"), -518, None, 60), None);
     }

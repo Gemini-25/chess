@@ -47,8 +47,8 @@ class AdjudicationSettings:
         "resign_plies": 10,
         "draw_after_ply": 80,
         "draw_referee_cp": 10,
-        "draw_own_cp": 50,
-        "draw_plies": 20,
+        "draw_own_cp": 100,
+        "draw_plies": 16,
         "max_plies": 500,
     }
 

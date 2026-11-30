@@ -21,7 +21,8 @@
 //! | focus      | evaluation and root-score noise (`common::setup`)             |
 //! | mental     | the extra noise under pressure (`common::game`)               |
 //! | opening    | book moves (`common::book`)                                   |
-//! | endgame    | `EvalParams`: endgame rules and grasp                         |
+//! | endgame    | `EvalParams`: endgame rules and grasp; a player who knows     |
+//! |            | rule 4 also gets the bare-king term of the cheap score        |
 //! | positional | `EvalParams`: knowledge step; also the piece-square tables of |
 //! |            | the cheap score                                               |
 //! | memory     | transposition and history tables (`common::setup`)            |

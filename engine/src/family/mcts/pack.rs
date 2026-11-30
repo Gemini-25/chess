@@ -51,7 +51,7 @@ pub const MCTS_VERIFY_MIN_ROOM: u64 = 128;
 /// use, when the tree verification used `tree_verify` of them: the most x
 /// with `tree_verify + x <= MCTS_VERIFY_SHARE_CAP * (nodes + x) / 1000`.
 pub fn verify_room(nodes: u64, tree_verify: u64) -> u64 {
-    let cap = MCTS_VERIFY_SHARE_CAP as u128;
+    let cap = crate::tuning::value(crate::tuning::Knob::McShareCap, MCTS_VERIFY_SHARE_CAP as i64) as u128;
     let allowed = cap * nodes as u128;
     let used = 1000 * tree_verify as u128;
     (allowed.saturating_sub(used) / (1000 - cap)).min(u64::MAX as u128) as u64

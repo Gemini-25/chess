@@ -591,7 +591,7 @@ fn the_check_never_overrules_a_mate_of_the_plan_search() {
             s.send(&format!("position fen {fen}"));
             let go = s.go("nodes 20000");
             assert_eq!((go.best.as_str(), go.score().as_str()), (want, mate), "pack {level} {fen}");
-            assert!(go.extra("plancheck").unwrap().starts_with("kept"), "pack {level} {fen}");
+            assert!(!go.extra("plancheck").unwrap().starts_with("overruled"), "pack {level} {fen}");
         }
     }
 }
@@ -778,7 +778,7 @@ fn the_style_choice_stays_in_the_window() {
                 s.send(&format!("position fen {fen}"));
                 let go = s.go(&format!("nodes {n}"));
                 let style = go.extra("style").unwrap();
-                if style.starts_with("pick") && go.extra("plancheck").as_deref().is_none_or(|c| c.starts_with("kept")) {
+                if style.starts_with("pick") && go.extra("plancheck").as_deref().is_none_or(|c| !c.starts_with("overruled")) {
                     picks += 1;
                     picked_fit[(go.plan_field("planfit") == "1") as usize] += 1;
                     let window: i32 = field(&style.replace('=', " "), "window").unwrap().parse().unwrap();
@@ -822,7 +822,7 @@ fn picked_moves_stay_in_the_window_of_the_bonus_scale() {
     let mut s = Session::planner(members);
     let starts = [cec_engine::START_FEN, ITALIAN, MIDDLEGAME, KIWIPETE, IQP, "rnbqkb1r/pp2pppp/2p2n2/3p4/2PP4/5N2/PP2PPPP/RNBQKB1R w KQkq - 2 4"];
     let (mut picks, mut one_sided, mut seen) = (0, 0, 0);
-    'games: for round in 0..40 {
+    'games: for round in 0..80 {
         let start = starts[round % starts.len()];
         s.send("ucinewgame");
         s.send(&format!("setoption name Seed value {round}"));

@@ -554,11 +554,15 @@ impl Engine {
             format!(
                 "option name BaseBudget type spin default {DEFAULT_BASE_BUDGET} min {BASE_BUDGET_MIN} max {BASE_BUDGET_MAX}"
             ),
-            "uciok".to_string(),
         ];
         for line in lines {
             self.say(&line);
         }
+        // Screening builds only (cargo feature `tuning`): the knobs of
+        // `crate::tuning`. League builds do not list or accept it.
+        #[cfg(feature = "tuning")]
+        self.say("option name Tune type string default <empty>");
+        self.say("uciok");
     }
 
     fn cmd_setoption(&mut self, rest: &str) {
@@ -669,6 +673,30 @@ impl Engine {
                     return;
                 }
             },
+            #[cfg(feature = "tuning")]
+            "tune" => {
+                // The knob list and the state are built from the knob table
+                // and numbers only, so they are echoed in full.
+                if value == "help" {
+                    for line in crate::tuning::help_lines() {
+                        self.say(&format!("info string tune {line}"));
+                    }
+                    return;
+                }
+                match crate::tuning::apply(value) {
+                    Ok(state) => {
+                        self.say(&format!("info string tune {state}"));
+                        // Families copy some knobs when they are created.
+                        if let Some(fam) = family::create(&self.profile.family) {
+                            self.family = fam;
+                        }
+                    }
+                    Err(e) => {
+                        self.say(&format!("info string setoption Tune: {}", sanitize(&e)));
+                        return;
+                    }
+                }
+            }
             _ => {
                 self.say(&format!("info string unknown option: {}", sanitize(&name)));
                 return;

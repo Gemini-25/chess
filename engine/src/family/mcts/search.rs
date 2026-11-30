@@ -39,12 +39,16 @@ use crate::family::common::budget::Budget;
 use crate::family::common::driver::{CoreOutcome, StopReason};
 use crate::family::common::scale::{cp_to_q, q_to_cp, Q_MAX, Q_PROVEN};
 use crate::family::common::style::{StyleCandidate, StyleOff, StyleOutcome, STYLE_MAX_ABS_SCORE_CP};
+use crate::family::human::select::known_bare_king_rules;
 use crate::family::{Score, SearchInfo, MATE_BOUND, MATE_SCORE, MAX_PLY};
 use crate::movegen::MoveList;
 use crate::position::Position;
 use crate::types::{Color, Move};
+use crate::tuning::{self, Knob};
 
 use super::leaf::{by_rules, Ended, LeafCache};
+use super::prior::PriorOpts;
+use super::report::report_cp;
 use super::pack::{
     verify_depth, verify_room, MCTS_ROOT_VERIFY_SHARE, MCTS_VERIFY_MAX_LOWER, MCTS_VERIFY_MIN_ROOM,
     MCTS_VERIFY_PRUNE_Q, ROOT_VERIFY_DEPTH,
@@ -173,6 +177,7 @@ pub(crate) struct Run<'r, 'a> {
     stop: Option<StopReason>,
     /// Plies all verification depths are lower by (share cap reached).
     lowered: i32,
+    prior_opts: PriorOpts,
 }
 
 impl<'r, 'a> Run<'r, 'a> {
@@ -191,6 +196,10 @@ impl<'r, 'a> Run<'r, 'a> {
     ) -> Run<'r, 'a> {
         let root_pos = s.pos().clone();
         let root_side = root_pos.side_to_move();
+        let prior_opts = PriorOpts {
+            rule: cfg.prior_rule,
+            bare_king: if cfg.prior_bare_king { known_bare_king_rules(s.eval) } else { 0 },
+        };
         Run {
             s,
             tree,
@@ -217,6 +226,7 @@ impl<'r, 'a> Run<'r, 'a> {
             legal: MoveList::new(),
             stop: None,
             lowered: 0,
+            prior_opts,
         }
     }
 
@@ -230,7 +240,7 @@ impl<'r, 'a> Run<'r, 'a> {
     pub fn set_root(&mut self, root_moves: &[Move]) {
         self.stats.kept = self.tree.nodes.len();
         if self.tree.nodes.is_empty() {
-            super::prior::root_priors(&self.root_pos, root_moves, self.s.eval, &mut self.scratch);
+            super::prior::root_priors(&self.root_pos, root_moves, self.s.eval, self.prior_opts, &mut self.scratch);
             let scratch = std::mem::take(&mut self.scratch);
             self.tree.push(Node::ROOT, &scratch, &[]);
             self.scratch = scratch;
@@ -501,23 +511,7 @@ impl<'r, 'a> Run<'r, 'a> {
         if self.s.stopped() {
             return None;
         }
-        let v = if let Some(v) = verified {
-            v
-        } else {
-            let tag = LeafCache::tag(self.s.pos(), self.root_side);
-            match self.cfg.use_cache.then(|| self.cache.probe(tag, self.root_side)).flatten() {
-                Some(v) => v,
-                None => {
-                    let before = self.s.nodes();
-                    let v = self.s.qsearch_here(ply, -INFINITY, INFINITY);
-                    self.stats.leaf_q += self.s.nodes() - before;
-                    if !self.s.stopped() && self.cfg.use_cache {
-                        self.cache.store(tag, self.root_side, v);
-                    }
-                    v
-                }
-            }
-        };
+        let v = if let Some(v) = verified { v } else { self.leaf_value(parent, ply, at_limit) };
         if self.s.stopped() {
             return None;
         }
@@ -527,12 +521,108 @@ impl<'r, 'a> Run<'r, 'a> {
         let state = if at_limit || store == Store::NodeOnly { State::Static } else { State::Expanded };
         if state == State::Expanded && store == Store::Full {
             let moves: Vec<Move> = self.legal.as_slice().to_vec();
-            super::prior::priors(self.s.pos(), &moves, self.s.eval, &mut self.scratch);
-            if self.cfg.expand_eval && !self.expand_eval() {
+            super::prior::priors_opt(self.s.pos(), &moves, self.s.eval, self.prior_opts, &mut self.scratch);
+            if self.cfg.qprior > 0 {
+                if !self.qsearch_priors(v, ply) {
+                    return None;
+                }
+            } else if self.cfg.expand_eval && !self.expand_eval() {
                 return None;
             }
         }
         Some(Leaf { state, q, mate_plies: 0, refuted, store })
+    }
+
+    /// The window of a new leaf's search below `parent` (lever W): its
+    /// parent's value (seen by the side to move at the leaf) plus or minus
+    /// `leaf_window` centipawns; the full window when the lever is off.
+    fn leaf_window(&self, parent: u32) -> (i32, i32) {
+        let w = self.cfg.leaf_window;
+        if w <= 0 {
+            return (-INFINITY, INFINITY);
+        }
+        let p = &self.tree.nodes[parent as usize];
+        let center = if p.visits > 0 { q_to_cp(p.value) } else { -self.root_eval }.clamp(-EVAL_LIMIT, EVAL_LIMIT);
+        (center - w, center + w)
+    }
+
+    /// The value of a new leaf (the board is there) seen by its side to
+    /// move: the quiescence search (lever C: without losing captures) or,
+    /// with lever R1, an alpha-beta search of `leaf_depth`, in the window
+    /// of `leaf_window`. The leaf cache holds exact quiescence values only
+    /// (a value on the window's edge is a bound and is not stored).
+    fn leaf_value(&mut self, parent: u32, ply: usize, at_limit: bool) -> i32 {
+        let (lo, hi) = self.leaf_window(parent);
+        let before = self.s.nodes();
+        if self.cfg.leaf_ply && !at_limit {
+            let v = self.one_ply(ply, lo, hi);
+            self.stats.leaf_q += self.s.nodes() - before;
+            return v;
+        }
+        if self.cfg.leaf_depth >= 1 && !at_limit {
+            let v = self.s.negamax_here(self.cfg.leaf_depth, ply, lo, hi);
+            self.stats.leaf_q += self.s.nodes() - before;
+            return v;
+        }
+        let tag = LeafCache::tag(self.s.pos(), self.root_side);
+        if let Some(v) = self.cfg.use_cache.then(|| self.cache.probe(tag, self.root_side)).flatten() {
+            return v;
+        }
+        let v = if self.cfg.leaf_see {
+            self.s.qsearch_see_here(ply, lo, hi)
+        } else {
+            self.s.qsearch_here(ply, lo, hi)
+        };
+        self.stats.leaf_q += self.s.nodes() - before;
+        if !self.s.stopped() && self.cfg.use_cache && v > lo && v < hi {
+            self.cache.store(tag, self.root_side, v);
+        }
+        v
+    }
+
+    /// `MCTS_LEAF_PLY` (lever R1): a fail-soft alpha-beta search of one ply
+    /// at the new leaf (the board is there; `legal` holds its moves): every
+    /// legal move, highest raw prior first (ties: generation order), each
+    /// valued by the quiescence search below it (lever C applies), in the
+    /// window `(lo, hi)`. Seen by the side to move at the leaf; 0 when the
+    /// search stops.
+    fn one_ply(&mut self, ply: usize, lo: i32, hi: i32) -> i32 {
+        let pos = self.s.pos();
+        let ph = crate::family::human::select::phase(pos);
+        let mut order: Vec<(i32, usize, Move)> = self
+            .legal
+            .as_slice()
+            .iter()
+            .enumerate()
+            .map(|(i, &m)| (super::prior::raw_prior(pos, m, &self.s.eval.pst, ph), i, m))
+            .collect();
+        order.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut alpha = lo;
+        let mut best = -INFINITY;
+        for (_, _, m) in order {
+            if !self.s.enter(m) {
+                return 0;
+            }
+            let v = if self.cfg.leaf_see {
+                -self.s.qsearch_see_here(ply + 1, -hi, -alpha)
+            } else {
+                -self.s.qsearch_here(ply + 1, -hi, -alpha)
+            };
+            self.s.leave();
+            if self.s.stopped() {
+                return 0;
+            }
+            if v > best {
+                best = v;
+                if v > alpha {
+                    alpha = v;
+                    if alpha >= hi {
+                        break;
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// The pack's verification of a new leaf at tree ply `ply` (the board
@@ -591,6 +681,53 @@ impl<'r, 'a> Run<'r, 'a> {
                 return false;
             }
             self.scratch_init[i] = cp_to_q(v);
+        }
+        true
+    }
+
+    /// `MCTS_QPRIOR_CHILDREN` (lever P): enters the first children of the
+    /// new position (by raw prior; one node each) and values them by a
+    /// quiescence search in a window of 200 centipawns around the leaf's
+    /// value `v` (seen by the side to move here); they move ahead of the
+    /// others in the order of that value (ties: raw order) and the priors
+    /// are given again by rank. With `MCTS_EXPAND_EVAL` the values are the
+    /// children's initial values. False when the playout is dropped.
+    fn qsearch_priors(&mut self, v: i32, ply: usize) -> bool {
+        const WINDOW: i32 = 200;
+        let k = (self.cfg.qprior as usize).min(self.scratch.len());
+        let lo = (v.clamp(-EVAL_LIMIT, EVAL_LIMIT) - WINDOW).max(-INFINITY + 1);
+        let hi = (v.clamp(-EVAL_LIMIT, EVAL_LIMIT) + WINDOW).min(INFINITY - 1);
+        let mut values = Vec::with_capacity(k);
+        for i in 0..k {
+            let m = self.scratch[i].0;
+            if !self.s.enter(m) {
+                return false;
+            }
+            self.stats.walk += 1;
+            let before = self.s.nodes();
+            let c = if self.cfg.leaf_see {
+                -self.s.qsearch_see_here(ply + 1, -hi, -lo)
+            } else {
+                -self.s.qsearch_here(ply + 1, -hi, -lo)
+            };
+            self.stats.leaf_q += self.s.nodes() - before;
+            self.s.leave();
+            if self.s.stopped() {
+                return false;
+            }
+            values.push(c);
+        }
+        let mut order: Vec<usize> = (0..k).collect();
+        order.sort_by(|&a, &b| values[b].cmp(&values[a]).then(a.cmp(&b)));
+        let moves: Vec<Move> =
+            order.iter().map(|&i| self.scratch[i].0).chain(self.scratch[k..].iter().map(|st| st.0)).collect();
+        let priors = super::prior::rank_priors(moves.len());
+        self.scratch.clear();
+        self.scratch.extend(moves.into_iter().zip(priors));
+        self.scratch_init.clear();
+        if self.cfg.expand_eval {
+            self.scratch_init.extend(order.iter().map(|&i| cp_to_q(values[i])));
+            self.scratch_init.resize(self.scratch.len(), NO_INIT);
         }
         true
     }
@@ -713,7 +850,8 @@ impl<'r, 'a> Run<'r, 'a> {
 
     /// The root verification (see `pack`).
     fn root_verify(&mut self) {
-        let max_depth = ROOT_VERIFY_DEPTH[self.pack_level.min(3) as usize];
+        let level = self.pack_level.min(3) as usize;
+        let max_depth = tuning::value_at(Knob::McRootDepth, level, ROOT_VERIFY_DEPTH[level] as i64) as u32;
         let targets: Vec<usize> = self.tree.stub_range(0).filter(|&i| !self.tree.stubs[i].has_node()).collect();
         if max_depth == 0 || targets.is_empty() {
             return;
@@ -722,7 +860,8 @@ impl<'r, 'a> Run<'r, 'a> {
         let limited = hard != u64::MAX;
         let start = self.s.nodes();
         if limited {
-            let share = hard / 1000 * MCTS_ROOT_VERIFY_SHARE + hard % 1000 * MCTS_ROOT_VERIFY_SHARE / 1000;
+            let root_share = tuning::value(Knob::McRootShare, MCTS_ROOT_VERIFY_SHARE as i64) as u64;
+            let share = hard / 1000 * root_share + hard % 1000 * root_share / 1000;
             if share <= start {
                 return;
             }
@@ -815,7 +954,7 @@ impl<'r, 'a> Run<'r, 'a> {
                 if state == State::Expanded {
                     let moves: Vec<Move> = legal.as_slice().to_vec();
                     let mut stubs = Vec::new();
-                    super::prior::priors(&pos, &moves, self.s.eval, &mut stubs);
+                    super::prior::priors_opt(&pos, &moves, self.s.eval, self.prior_opts, &mut stubs);
                     self.tree.push(node, &stubs, &[])
                 } else {
                     self.tree.push(node, &[], &[])
@@ -828,12 +967,37 @@ impl<'r, 'a> Run<'r, 'a> {
 
     // ----- the root decision ----------------------------------------------------
 
+    /// The reported form of a root score: on the referee's scale through
+    /// the fixed table (decision 5 (a)) when it is on. The move is chosen
+    /// on the scores before this map, which keeps their order.
+    fn reported(&self, cp: i32) -> i32 {
+        if self.cfg.report_table {
+            report_cp(cp)
+        } else {
+            cp
+        }
+    }
+
     /// Centipawn score of root stub `i` (it has a node, not proven): its
     /// V on the centipawn scale plus its root noise, within the evaluation
     /// range.
     fn root_cp(&self, i: usize) -> i32 {
         let c = &self.tree.nodes[self.tree.stubs[i].node as usize];
         (q_to_cp(c.value) + self.root_noise[i]).clamp(-EVAL_LIMIT, EVAL_LIMIT)
+    }
+
+    /// Reported score of root stub `i` (it has a node, not proven). A move
+    /// that ends the game in a draw by the rules (`State::Terminal`) has an
+    /// exact value, the draw value (`DrawScore`, contempt included), which
+    /// every family reports as it is; the table only corrects the averaged
+    /// scores of the other moves (`reported`).
+    fn root_reported(&self, i: usize) -> i32 {
+        let cp = self.root_cp(i);
+        if self.tree.nodes[self.tree.stubs[i].node as usize].state == State::Terminal {
+            cp
+        } else {
+            self.reported(cp)
+        }
     }
 
     /// The line from root stub `i`: then the most visited child with at
@@ -926,8 +1090,9 @@ impl<'r, 'a> Run<'r, 'a> {
                 best = Some((cp, c.visits, i));
             }
         }
-        if let Some((cp, _, i)) = best {
-            return Decision { mv: self.tree.stubs[i].mv, score: cp, pv: self.pv_from(i), stub: Some(i), proven: false };
+        if let Some((_, _, i)) = best {
+            let score = self.root_reported(i);
+            return Decision { mv: self.tree.stubs[i].mv, score, pv: self.pv_from(i), stub: Some(i), proven: false };
         }
         // Every root move loses by force: the longest defence.
         let all_lost = !range.is_empty()
@@ -985,7 +1150,7 @@ impl<'r, 'a> Run<'r, 'a> {
             if c.state.proven() || (c.visits as u64) < floor {
                 continue;
             }
-            let cp = self.root_cp(i);
+            let cp = self.root_reported(i);
             if cp >= d.score - window && cp <= d.score {
                 candidates.push(StyleCandidate { mv: st.mv, score: cp, pv: self.pv_from(i) });
             }
