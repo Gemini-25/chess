@@ -90,7 +90,13 @@ fn tree_search(
 fn root_candidates(pos: &Position, vision: u8) -> Vec<Move> {
     let eval = EvalParams::standard();
     let history = crate::family::alphabeta::ordering::History::new();
-    let ctx = CheapCtx { pst: &eval.pst, phase: phase(pos), history: &history, killers: [Move::NULL; 2] };
+    let ctx = CheapCtx {
+        pst: &eval.pst,
+        phase: phase(pos),
+        history: &history,
+        killers: [Move::NULL; 2],
+        bare_king: select::bare_king_rules(&eval),
+    };
     let mut list = MoveList::new();
     generate_legal(pos, &mut list);
     let width = Width { k: quiet_candidates(vision) + select::HUM_ROOT_EXTRA, max_checks: HUM_MAX_CHECKS, all: false };

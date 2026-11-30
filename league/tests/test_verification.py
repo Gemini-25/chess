@@ -310,7 +310,8 @@ class GamePlyTest(unittest.TestCase):
 
     def test_the_draw_rule_counts_game_plies(self):
         # What the runner now feeds the adjudicator: the ply of the game.
-        # With an 8-ply opening the earliest draw is 92 plies after it.
+        # With an 8-ply opening the earliest draw (ply 96 of the game: 80
+        # plies, then 16 in a row) is 88 plies after it.
         settings = AdjudicationSettings({})
         adjudicator = Adjudicator(settings)
         own = {"w": 0, "b": 0}
@@ -321,7 +322,7 @@ class GamePlyTest(unittest.TestCase):
             if candidate is not None:
                 verdict_at = played
                 break
-        self.assertEqual(verdict_at, 92)
+        self.assertEqual(verdict_at, 88)
 
     def test_normalized_jobs_carry_the_opening_plies(self):
         config = common.make_config()
@@ -573,6 +574,87 @@ class FlipSampleTest(common.TempDirTestCase):
         # Games of another engine binary are left out on request.
         games, _, foreign = m2_referee.collect_adjudicated([db], self.path("own.sqlite"), "0" * 64)
         self.assertEqual((games, foreign), ([], 6))
+
+
+class DrawFlipRuleTest(common.TempDirTestCase):
+    """Spec "심판 검증" (2026-11-30): draws adjudicated under the current
+    rule only, pooled from every measurement database of milestones 2 and
+    3; fewer than 200 are judged at the same share (5%, rounded down) from
+    59 on, when every collected draw was played on."""
+
+    def test_allowance(self):
+        import m2_referee as tool
+
+        self.assertIsNone(tool.flip_allowance("resign", 499, 600))
+        self.assertEqual(tool.flip_allowance("resign", 500, 900), (5, 500))
+        self.assertEqual(tool.flip_allowance("draw", 200, 450), (10, 200))
+        self.assertEqual(tool.flip_allowance("draw", 120, 120), (6, 120))  # the example of the decision memo
+        self.assertEqual(tool.flip_allowance("draw", 199, 199), (9, 199))
+        self.assertEqual(tool.flip_allowance("draw", 59, 59), (2, 59))
+        self.assertIsNone(tool.flip_allowance("draw", 58, 58))  # below the floor
+        self.assertIsNone(tool.flip_allowance("draw", 18, 18))
+        self.assertIsNone(tool.flip_allowance("draw", 150, 180))  # replays still missing
+        self.assertEqual(tool.flip_allowance("draw", 300, 300), (15, 300))
+        self.assertTrue(tool.certain_failure("draw", 11))
+        self.assertFalse(tool.certain_failure("draw", 10))
+        self.assertTrue(tool.certain_failure("resign", 6))
+
+    def test_only_draws_of_the_current_rule(self):
+        import m2_referee as tool
+
+        config = common.make_config()
+        current = tool.current_draw_rule(config)
+        self.assertEqual(current, (80, 10, 100, 16))
+        new_rule = AdjudicationSettings(config.adjudication).as_dict()
+        old_rule = dict(new_rule, draw_own_cp=50, draw_plies=20)
+        self.assertEqual(tool.stored_draw_rule(new_rule), current)
+        self.assertNotEqual(tool.stored_draw_rule(old_rule), current)
+        # A stored rule with a value missing is never the current rule.
+        self.assertNotEqual(tool.stored_draw_rule({k: v for k, v in new_rule.items() if k != "draw_plies"}), current)
+        self.assertNotEqual(tool.stored_draw_rule(None), current)
+        # The pool carries each game's stored rule.
+        db = self.path("src.sqlite")
+        with Store(db) as store:
+            run_id = store.ensure_run("band-x", config)
+            for job, rule in (("a", new_rule), ("b", old_rule)):
+                game = sample_result(job, "1/2-1/2")
+                game["termination"] = "adjudication_draw"
+                game["winner"] = None
+                game["adjudication"] = rule
+                game["moves"][3]["move"] = "g8f6" if job == "a" else "d7d6"
+                store.save_game(run_id, game)
+        games, _, _ = tool.collect_adjudicated([db], self.path("own.sqlite"))
+        kept = [g["key"] for g in games if tool.stored_draw_rule(g["adjudication"]) == current]
+        self.assertEqual(kept, ["src/band-x/a"])
+
+    def test_default_sources_cover_both_milestones(self):
+        import m2_referee as tool
+
+        root = self.path("root")
+        for milestone, name in (("m2", "band"), ("m3", "league"), ("m1", "perft")):
+            os.makedirs(os.path.join(root, "data", milestone), exist_ok=True)
+            with open(os.path.join(root, "data", milestone, f"{name}.sqlite"), "w"):
+                pass
+        found = [os.path.relpath(p, root) for p in tool.default_sources(root)]
+        self.assertEqual(found, [os.path.join("data", "m2", "band.sqlite"), os.path.join("data", "m3", "league.sqlite")])
+
+
+class BandDrawRateTest(unittest.TestCase):
+    """Spec condition 2 of B (2026-11-30): m2_band judges the draw rate on
+    the games between players of the same level, 5-40%."""
+
+    def test_levels_of_the_test_profiles(self):
+        import m2_band as tool
+
+        root = os.path.dirname(common.LEAGUE)
+        self.assertEqual(tool.DRAW_RANGE, (0.05, 0.40))
+        levels = {
+            name: tool.profile_level(profiles.load_profile(os.path.join(root, "profiles", "test", f"{name}.json")))
+            for name in ("all5", "standard", "all15", "attacker")
+        }
+        self.assertEqual(levels, {"all5": 5, "standard": 10, "all15": 15, "attacker": 10})
+        self.assertIsNone(tool.profile_level({"abilities": {"calc": 12, "vision": 10}}))
+        self.assertIsNone(tool.profile_level({}))
 
 
 # -- stability against Stockfish through an external UCI tool ---------------------------------

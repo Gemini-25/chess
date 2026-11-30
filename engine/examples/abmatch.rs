@@ -35,10 +35,13 @@
 //! * `--no-style-choice` (tuning builds only): nobody deviates from its
 //!   best move, which isolates the evaluation side of a personality.
 //!
-//! * `--mcts KEY=VALUE` (tuning builds only, repeatable): changes a knob
-//!   of the MCTS family for both players (`count=rewalk|leafonly`,
-//!   `reuse=0|1`, `expand=0|1`, `mix=<permille>`, `cpuct=<n>`, `fpu=<n>`;
-//!   see `family::mcts::tuning`).
+//! * `--tune NAME=VALUE` (tuning builds only, repeatable): changes a knob
+//!   of `cec_engine::tuning` for both players (a knob of one family does
+//!   not touch the others), for example `--tune mcts.mix=300` or
+//!   `--tune planner.period[0]=6`; `--tune help` lists the knobs.
+//!   `--mcts KEY=VALUE` is short for `--tune mcts.KEY=VALUE`
+//!   (`count=rewalk|leafonly`, `reuse=0|1`, `expand=0|1`, `mix=<permille>`,
+//!   `cpuct=<n>`, `fpu=<n>`, ...).
 //!
 //! Everything is deterministic for a given command line; `--threads` only
 //! changes how fast the same games are played.
@@ -122,7 +125,8 @@ fn parse_args() -> Result<Args, String> {
             "--hash" => args.hash = value()?.parse().map_err(|_| "bad --hash")?,
             "--pack-mask" => set_pack_mask(&value()?)?,
             "--no-style-choice" => set_choice_off()?,
-            "--mcts" => set_mcts_knob(&value()?)?,
+            "--mcts" => set_knob(&format!("mcts.{}", value()?))?,
+            "--tune" => set_knob(&value()?)?,
             "--no-swap" => args.no_swap = true,
             "--print-games" => args.print_games = true,
             other => return Err(format!("unknown argument {other}")),
@@ -167,15 +171,22 @@ fn set_choice_off() -> Result<(), String> {
     Err("--no-style-choice needs a build with --features tuning".to_string())
 }
 
-/// Tuning builds only: one knob of the MCTS family.
+/// Tuning builds only: one knob of `cec_engine::tuning` (`help`: print
+/// the list and stop).
 #[cfg(feature = "tuning")]
-fn set_mcts_knob(spec: &str) -> Result<(), String> {
-    cec_engine::family::mcts::tuning::set(spec)
+fn set_knob(spec: &str) -> Result<(), String> {
+    if spec == "help" {
+        for line in cec_engine::tuning::help_lines() {
+            println!("{line}");
+        }
+        std::process::exit(0);
+    }
+    cec_engine::tuning::set(spec)
 }
 
 #[cfg(not(feature = "tuning"))]
-fn set_mcts_knob(_spec: &str) -> Result<(), String> {
-    Err("--mcts needs a build with --features tuning".to_string())
+fn set_knob(_spec: &str) -> Result<(), String> {
+    Err("--tune and --mcts need a build with --features tuning".to_string())
 }
 
 fn load_openings(path: &str) -> Result<Vec<String>, String> {

@@ -13,6 +13,8 @@
 //!   Milestone 1 `baseline` family and the league's `alphabeta` family
 //! * `uci` - protocol front end and league extensions
 //! * `rng` - the only permitted source of randomness (seeded by `Seed`)
+//! * `tuning` - development knobs of the screening builds (cargo feature
+//!   `tuning`); league builds use the constants
 
 pub mod attacks;
 pub mod bitboard;
@@ -27,6 +29,7 @@ pub mod position;
 pub mod profile;
 pub mod rng;
 pub mod san;
+pub mod tuning;
 pub mod types;
 pub mod uci;
 pub mod zobrist;

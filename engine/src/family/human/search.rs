@@ -33,7 +33,9 @@ use crate::family::{MATE_BOUND, MATE_SCORE, MAX_PLY};
 use crate::movegen::{generate_legal, MoveList};
 use crate::types::{Move, Square, NO_SQUARE};
 
-use super::select::{phase, root_awareness, select, CheapCtx, Tag, Width, HUM_MAX_CHECKS, HUM_ROOT_EXTRA};
+use super::select::{
+    bare_king_rules, phase, root_awareness, select, CheapCtx, Tag, Width, HUM_MAX_CHECKS, HUM_ROOT_EXTRA,
+};
 
 /// Late quiet candidates are reduced from this depth on ...
 pub const HUM_LMR_MIN_DEPTH: i32 = 3;
@@ -156,7 +158,13 @@ impl TreePolicy for HumanTree<'_> {
             return;
         }
         let tt_move = s.tt.probe(s.pos.key()).map(|h| h.mv).unwrap_or(Move::NULL);
-        let ctx = CheapCtx { pst: &s.eval.pst, phase: phase(&s.pos), history: &*s.history, killers: [Move::NULL; 2] };
+        let ctx = CheapCtx {
+            pst: &s.eval.pst,
+            phase: phase(&s.pos),
+            history: &*s.history,
+            killers: [Move::NULL; 2],
+            bare_king: bare_king_rules(s.eval),
+        };
         // The root takes every quiet check (the spec: captures and checks
         // are always candidates); inner positions the first
         // `HUM_MAX_CHECKS`.
@@ -391,6 +399,7 @@ impl<'r> Searcher<'_, HumanTree<'r>> {
                 phase: phase(&self.pos),
                 history: &*self.history,
                 killers: self.killers.get(ply),
+                bare_king: bare_king_rules(self.eval),
             };
             select(&self.pos, &list, &ctx, Width { k, max_checks: self.tree.cfg.max_checks, all }, tt_move)
         };

@@ -8,9 +8,10 @@
 //! `eval::plan`) or none, re-chosen every four own moves and at once when
 //! it no longer applies. The search (`search`) is alpha-beta with three
 //! plan levers: the progress of the plan is an evaluation term (at most
-//! 120 cp, fixed to the player's colour), quiet moves that fit the plan are
-//! ordered right behind the killers (so the vision limit keeps them), and
-//! root moves that fit it get a 20 cp bonus. The bonus is part of the
+//! 120 cp times the plan weight 3, fixed to the player's colour), quiet
+//! moves that fit the plan are ordered right behind the killers (so the
+//! vision limit keeps them), and root moves that fit it get a 50 cp bonus
+//! (weight and bonus since reports/m3-decisions.md, decision 7). The bonus is part of the
 //! planner's own view: the candidate pass, the personality choice, the
 //! reported score and the score the mental drop looks at all include it.
 //! A wrong plan is pushed in one direction until it loses.
@@ -33,13 +34,15 @@
 //! no personality.
 //!
 //! The family pack (`pack`): level 1 checks the chosen move with a search
-//! without the plan (after the personality choice, with every node left),
-//! level 2 also reads the opponent's plan, level 3 strengthens both.
+//! without the plan (after the personality choice, with every node left)
+//! on the moves where the plan entered the plan search's decision, level 2
+//! also reads the opponent's plan, level 3 strengthens both.
 //!
 //! Info lines (after `style`): on every move of a player (book moves
 //! included) `plan=<name|none> plantarget=<target> planage=<n>
 //! planchange=<0|1> planfit=<0|1>`, and from pack level 1 on, on ordinary
-//! moves, `plancheck=kept|overruled oppplan=<name|->`.
+//! moves, `plancheck=skipped|kept|overruled oppplan=<name|->` (`skipped`:
+//! the check did not run on this move).
 //!
 //! State kept between moves (cleared by `new_game`): the plan search's
 //! table (also cleared before a search whose plan, target, opponent plan or
@@ -67,10 +70,14 @@ use crate::family::{Family, SearchMonitor, SearchRequest, SearchResult};
 use crate::limits::Deadline;
 use crate::position::Position;
 use crate::profile::{Effective, Profile};
+use crate::tuning::{self, Knob};
 use crate::types::{Color, Move};
 
-use pack::{judge, plan_search_cap, CheckRecord, CheckTree, PLAN_BAN_MOVES, PLAN_OPP_PERMILLE, PLAN_WRONG_MARGIN_CP};
-use search::PlannerTree;
+use pack::{
+    judge, plan_search_cap, CheckRecord, CheckTree, PLAN_BAN_MOVES, PLAN_CHECK_NARROW, PLAN_OPP_PERMILLE,
+    PLAN_WRONG_MARGIN_CP,
+};
+use search::{decided, gets_root_bonus, PlannerTree};
 use state::{PlanReport, PlanState, PLAN_PERIOD};
 
 pub const NAME: &str = "planner";
@@ -112,8 +119,24 @@ struct SearchKey {
 
 /// The check of one move, as reported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CheckReport {
-    overruled: bool,
+enum CheckReport {
+    /// The check did not run (the plan did not enter the plan search's
+    /// decision, no plan, a single legal move).
+    Skipped,
+    /// The check ran and kept the chosen move.
+    Kept,
+    /// The check ran and played its own best move.
+    Overruled,
+}
+
+impl CheckReport {
+    const fn name(self) -> &'static str {
+        match self {
+            CheckReport::Skipped => "skipped",
+            CheckReport::Kept => "kept",
+            CheckReport::Overruled => "overruled",
+        }
+    }
 }
 
 /// What the info lines of a move report.
@@ -138,6 +161,10 @@ pub struct LastSearch {
     pub check_depth: u32,
     /// The move the personality chose (before the check).
     pub chosen: Move,
+    /// The check A ran on this move.
+    pub checked: bool,
+    /// The best move and score of the plan search B.
+    pub plan_best: (Move, i32),
 }
 
 /// The planner part of a move (`common::driver` does the rest).
@@ -160,6 +187,8 @@ pub struct PlannerCore {
     /// Root moves of the last plan search B with their scores (the check
     /// looks up B's score of A's best move).
     b_roots: Vec<(Move, i32)>,
+    /// The check A follows the last plan search B (decided in `play`).
+    check_due: bool,
 }
 
 impl PlannerCore {
@@ -176,6 +205,7 @@ impl PlannerCore {
             report: None,
             last: LastSearch::default(),
             b_roots: Vec::new(),
+            check_due: false,
         }
     }
 
@@ -196,7 +226,8 @@ impl PlannerCore {
         (own, opp)
     }
 
-    /// True when the move gets the pack's check.
+    /// True when the move may get the pack's check (known before the
+    /// search; with `PLAN_CHECK_NARROW` the plan search then decides).
     fn checks(&self, ctx: &MoveContext<'_>) -> bool {
         ctx.setup.pack_level >= 1
             && ctx.pos.legal_moves().len() > 1
@@ -236,6 +267,7 @@ impl FamilyCore for PlannerCore {
         self.report = None;
         self.last = LastSearch::default();
         self.b_roots.clear();
+        self.check_due = false;
     }
 
     fn book_tables(&mut self) -> &mut Tables {
@@ -251,7 +283,8 @@ impl FamilyCore for PlannerCore {
         let level = e.pack_level.min(3);
         let noise = Noise::new(self.seed, us, setup.eval_noise_cp, setup.root_noise_cp);
         let st = &mut self.states[us.index()];
-        let plan = st.advance(pos, &noise, PLAN_PERIOD[level as usize], level >= 2);
+        let period = tuning::value_at(Knob::PlPeriod, level as usize, PLAN_PERIOD[level as usize] as i64) as u32;
+        let plan = st.advance(pos, &noise, period, level >= 2);
         let opp = if level >= 2 { st.opp.map(|h| h.plan) } else { None };
         self.report = Some(MoveReport { plan, opp, pack_level: level, check: None });
     }
@@ -273,14 +306,20 @@ impl FamilyCore for PlannerCore {
         self.last_key = Some(key);
         self.last = LastSearch { tt_used_before: self.tables.tt.used(), ..LastSearch::default() };
 
+        let checks = self.checks(ctx);
+        let narrow = tuning::value(Knob::PlNarrow, PLAN_CHECK_NARROW as i64) != 0;
         let mut budget = ctx.budget;
-        if self.checks(ctx) && budget.hard != u64::MAX {
+        let mut extend_to = None;
+        if checks && budget.hard != u64::MAX {
             budget.hard = plan_search_cap(budget.hard, level);
+            if narrow {
+                extend_to = Some(ctx.budget.hard);
+            }
         }
         let plan_eval = PlanEval {
             plan,
             colour: us,
-            permille: PLAN_EVAL_PERMILLE,
+            permille: tuning::value(Knob::PlEvalPermille, PLAN_EVAL_PERMILLE as i64) as i32,
             opp: opp.map(|(p, t)| (p, t, PLAN_OPP_PERMILLE[level as usize])),
         };
         let style_cap = ctx.budget.hard / STYLE_PASS_BUDGET_DIVISOR;
@@ -297,8 +336,18 @@ impl FamilyCore for PlannerCore {
             style: true,
             searchmoves: ctx.limits.searchmoves.clone(),
         };
-        let out = search_with(&input, &mut self.tables, monitor, PlannerTree::new(plan, plan_eval, style_cap));
+        let mut tree = PlannerTree::new(plan, plan_eval, style_cap);
+        tree.extend_to = extend_to;
+        let out = search_with(&input, &mut self.tables, monitor, tree);
+        // The check follows when B stopped at its cap (it did not take the
+        // check's share) and, narrowed, when the plan entered B's decision.
+        // At the cap B decided the same way on the same best move
+        // (`PlannerTree::extend_node_limit`).
+        self.check_due = checks
+            && out.nodes <= budget.hard
+            && (!narrow || (gets_root_bonus(pos, plan, out.best_move) && !decided(out.score)));
         self.last.plan_nodes = out.nodes;
+        self.last.plan_best = (out.best_move, out.score);
         self.b_roots = out.root_moves.iter().map(|r| (r.mv, r.score)).collect();
         out.into_core()
     }
@@ -314,10 +363,11 @@ impl FamilyCore for PlannerCore {
         if level == 0 {
             return Finish::NONE;
         }
+        let due = self.check_due;
         if let Some(r) = self.report.as_mut() {
-            r.check = Some(CheckReport { overruled: false });
+            r.check = Some(if due { CheckReport::Kept } else { CheckReport::Skipped });
         }
-        if !self.checks(ctx) {
+        if !due {
             return Finish::NONE;
         }
         let params = planner_params(&ctx.setup, ctx.e.vision, ctx.options.hash_mb);
@@ -347,15 +397,19 @@ impl FamilyCore for PlannerCore {
             .and_then(|(m, _, _)| self.b_roots.iter().find(|r| r.0 == *m))
             .map(|r| r.1)
             .filter(|&v| v > -INFINITY);
-        let change = judge(&record, choice.best_move, choice.score, best_in_b, PLAN_WRONG_MARGIN_CP[level as usize]);
+        let margin =
+            tuning::value_at(Knob::PlWrongMargin, level as usize, PLAN_WRONG_MARGIN_CP[level as usize] as i64) as i32;
+        let change = judge(&record, choice.best_move, choice.score, best_in_b, margin);
+        self.last.checked = true;
         self.last.check_nodes = nodes;
         self.last.check_depth = record.depth;
         self.last.chosen = choice.best_move;
         if change.is_some() {
             let index = (ctx.pos.history_len() / 2) as u32;
-            self.states[ctx.pos.side_to_move().index()].ban_current(index, PLAN_BAN_MOVES);
+            let ban = tuning::value(Knob::PlBan, PLAN_BAN_MOVES as i64) as u32;
+            self.states[ctx.pos.side_to_move().index()].ban_current(index, ban);
             if let Some(r) = self.report.as_mut() {
-                r.check = Some(CheckReport { overruled: true });
+                r.check = Some(CheckReport::Overruled);
             }
         }
         Finish { nodes, qnodes: out.qnodes, stop: Some(out.stop), change }
@@ -382,12 +436,9 @@ impl FamilyCore for PlannerCore {
             ),
         )];
         if !book && r.pack_level >= 1 {
-            let overruled = r.check.is_some_and(|c| c.overruled);
+            let check = r.check.unwrap_or(CheckReport::Skipped);
             let opp = r.opp.map_or("-", PlanId::name);
-            lines.push((
-                "plancheck".to_string(),
-                format!("{} oppplan={opp}", if overruled { "overruled" } else { "kept" }),
-            ));
+            lines.push(("plancheck".to_string(), format!("{} oppplan={opp}", check.name())));
         }
         lines
     }

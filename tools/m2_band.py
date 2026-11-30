@@ -2,10 +2,17 @@
 """Milestone 2 strength band, first measurement (alpha-beta only).
 
 Players with all abilities at 5, 10 and 15 play each other with the league
-adjudication and the referee on every move. The report gives the draw rate
-(target 15-40%), the confirmed blunder / sacrifice / reversal events per
-game (target 1-4), accuracy per player, and the projected time of the 720
-games of a regular season on 7 concurrent games.
+adjudication and the referee on every move. The report gives the draw rate,
+the confirmed blunder / sacrifice / reversal events per game (target 1-4),
+accuracy per player, and the projected time of the 720 games of a regular
+season on 7 concurrent games.
+
+Draw rate (spec since 2026-11-30, condition 2 of B): 5-40% over the games
+between players of the same level (every ability the same value), judged on
+the measured value and reported with its 95% interval. The default players
+all differ in level, so the condition is not judged then; give two profiles
+of the same level to judge it. The draw rate of all games is given for
+reference.
 
     .venv/bin/python tools/m2_band.py --games 240 --jobs 3
 
@@ -27,6 +34,15 @@ PLAYERS = ("all5", "standard", "all15")
 EVENT_KO = {"blunder": "블런더", "sacrifice": "희생", "reversal": "역전"}
 LEAGUE_GAMES = 720
 LEAGUE_WORKERS = 7
+# Spec condition 2 of B (2026-11-30): the draw rate of the games between
+# players of the same strength, judged on the measured value.
+DRAW_RANGE = (0.05, 0.40)
+
+
+def profile_level(profile):
+    """The level of a profile whose abilities all have one value, else None."""
+    values = set((profile.get("abilities") or {}).values())
+    return values.pop() if len(values) == 1 else None
 
 
 def main(argv=None):
@@ -82,6 +98,19 @@ def main(argv=None):
         raise ConfigError("no games were played")
     draws = sum(1 for g in games if g["result"] == "1/2-1/2")
     draw_rate = draws / count
+    # Condition 2 of B: the games between players of the same level.
+    level_of = {}
+    for name in names:
+        spec = measure.as_player(ctx.profile(name))
+        level = profile_level(spec["profile"])
+        if level is not None:
+            level_of[measure.player_name(spec)] = level
+    equal_games = [
+        g for g in games
+        if g["white_name"] in level_of and level_of[g["white_name"]] == level_of.get(g["black_name"])
+    ]
+    equal_count = len(equal_games)
+    equal_draws = sum(1 for g in equal_games if g["result"] == "1/2-1/2")
     confirmed = {kind: 0 for kind in EVENT_KINDS}
     rejected = {kind: 0 for kind in EVENT_KINDS}
     per_game = {g["id"]: 0 for g in games}
@@ -102,7 +131,12 @@ def main(argv=None):
     game_seconds = timing["cpu_per_game_s"] if timing["cpu_per_game_s"] is not None else timing["per_game_s"]
     seconds_kind = "CPU" if timing["cpu_per_game_s"] is not None else "벽시계"
     projected_hours = LEAGUE_GAMES * game_seconds / LEAGUE_WORKERS / 3600.0
-    draw_ok = 0.15 <= draw_rate <= 0.40
+    draw_ok = None  # not judged without games between players of the same level
+    if equal_count:
+        equal_rate = equal_draws / equal_count
+        equal_lo, equal_hi = elo.wilson_interval(equal_draws, equal_count)
+        draw_ok = DRAW_RANGE[0] <= equal_rate <= DRAW_RANGE[1]
+    target = f"목표 {DRAW_RANGE[0] * 100:g}~{DRAW_RANGE[1] * 100:g}%"
     events_ok = 1.0 <= events_per_game <= 4.0
     speed_ok = projected_hours <= 3.0
 
@@ -122,8 +156,16 @@ def main(argv=None):
     lines += [
         "## 결론",
         "",
-        f"- 무승부율: **{draw_rate * 100:.1f}%** ({draws}/{count}판, 95% 구간 {draw_lo * 100:.1f}~{draw_hi * 100:.1f}%). "
-        f"목표 15~40%: {mark(draw_ok)}.",
+        (
+            f"- 능력치가 같은 선수끼리 둔 판의 무승부율: **{equal_rate * 100:.1f}%** ({equal_draws}/{equal_count}판, "
+            f"95% 구간 {equal_lo * 100:.1f}~{equal_hi * 100:.1f}%). {target}: {mark(draw_ok)}. "
+            "측정값으로 판정하고 구간은 함께 적습니다."
+            if equal_count
+            else "- 능력치가 같은 선수끼리 둔 판이 없어 무승부율 조건(강도가 가까운 선수끼리 둔 판의 "
+            f"무승부율, {target})은 판정하지 않습니다. 판정하려면 능력치가 같은 프로필을 둘 이상 줍니다."
+        ),
+        f"- 참고, 전체 판의 무승부율: {draw_rate * 100:.1f}% ({draws}/{count}판, "
+        f"95% 구간 {draw_lo * 100:.1f}~{draw_hi * 100:.1f}%). 판정에는 쓰지 않습니다.",
         f"- 판당 주요 해설 이벤트(블런더·희생·역전, 재확인 통과분): **{events_per_game:.2f}건**"
         + (f" (95% 구간 {events_lo:.2f}~{events_hi:.2f})" if events_lo is not None else "")
         + f". 목표 1~4건: {mark(events_ok)}.",
@@ -197,7 +239,9 @@ def main(argv=None):
     lines += measure.cost_lines(games)
     measure.write_report(ctx.report_path, lines)
     print(
-        f"band: {count} games, draw rate {draw_rate * 100:.1f}%, events/game {events_per_game:.2f}, "
+        f"band: {count} games, same-level draw rate "
+        + ("-" if not equal_count else f"{equal_rate * 100:.1f}%")
+        + f" ({equal_count} games), all-games draw rate {draw_rate * 100:.1f}%, events/game {events_per_game:.2f}, "
         f"projected league time {projected_hours:.2f} h, failed {summary['failed']}"
     )
     return 0

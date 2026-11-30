@@ -117,20 +117,22 @@ const KIWIPETE: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R 
 fn uci_handshake() {
     let mut s = Session::new();
     let out = s.send("uci");
-    assert_eq!(
-        out,
-        vec![
-            format!("id name CEC Engine {}", env!("CARGO_PKG_VERSION")),
-            "id author Chess Engine Championship project".to_string(),
-            "option name Hash type spin default 16 min 1 max 1024".to_string(),
-            "option name NodeClock type check default false".to_string(),
-            "option name DrawScore type spin default 0 min -10000 max 10000".to_string(),
-            "option name Seed type string default 0".to_string(),
-            "option name Profile type string default <empty>".to_string(),
-            "option name BaseBudget type spin default 20000 min 100 max 100000000".to_string(),
-            "uciok".to_string(),
-        ]
-    );
+    let mut expected = vec![
+        format!("id name CEC Engine {}", env!("CARGO_PKG_VERSION")),
+        "id author Chess Engine Championship project".to_string(),
+        "option name Hash type spin default 16 min 1 max 1024".to_string(),
+        "option name NodeClock type check default false".to_string(),
+        "option name DrawScore type spin default 0 min -10000 max 10000".to_string(),
+        "option name Seed type string default 0".to_string(),
+        "option name Profile type string default <empty>".to_string(),
+        "option name BaseBudget type spin default 20000 min 100 max 100000000".to_string(),
+    ];
+    // Screening builds (cargo feature `tuning`) only.
+    if cfg!(feature = "tuning") {
+        expected.push("option name Tune type string default <empty>".to_string());
+    }
+    expected.push("uciok".to_string());
+    assert_eq!(out, expected);
     assert_eq!(s.ask("isready"), "readyok");
     assert!(s.send("ucinewgame").is_empty());
     assert!(s.send("debug on").is_empty());

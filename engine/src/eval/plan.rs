@@ -53,8 +53,11 @@ use super::{eval_trace, EvalExtra, EvalParams, Group, MAX_PHASE};
 pub const NUM_PLANS: usize = 8;
 /// Largest plan term either way (centipawns).
 pub const PLAN_TERM_CAP: i32 = 120;
-/// Weight of the own plan term (permille).
-pub const PLAN_EVAL_PERMILLE: i32 = 1000;
+/// Weight of the own plan term (permille): the term reaches
+/// `PLAN_TERM_CAP * PLAN_EVAL_PERMILLE / 1000` either way. 3000 since
+/// reports/m3-decisions.md, decision 7 (the planner follows its plan more;
+/// chosen by the family-distinction probe and screening matches).
+pub const PLAN_EVAL_PERMILLE: i32 = 3000;
 /// No plan term once the plain evaluation reaches this magnitude.
 pub const PLAN_DECIDED_CP: i32 = 1000;
 /// Two pieces are "of equal value" for `trade_down` within this margin

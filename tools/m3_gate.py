@@ -4,8 +4,13 @@
 Not a formal measurement: a small match that decides whether a family's
 design goes on. For every family given, the standard player at budget 1x
 and 4x plays the standard alpha-beta player at 1x on the node clock
-(B = 2,000 by default: base 30 x B, increment B / 2), 40 games each, through
-the in-process match example `engine/examples/abmatch.rs`. The table gives
+(B = 30,000 by default, the league's B: base 30 x B, increment B / 2; it
+was 2,000 before the decisions of reports/m3-decisions.md, section 4), 40
+games each, through the in-process match example
+`engine/examples/abmatch.rs`. `abmatch` adjudicates when both players see
+--resign centipawns or more (default 700) for 6 plies, not like the league;
+screening matches with league adjudication and the referee are
+`tools/m3_screen.py`. The table gives
 the score, the Elo difference with its 95% interval (colour-swapped pairs),
 the average nodes per move and the nodes per second of the family's player
 (from `tools/m3_engine_checks.py`'s speed positions, one round).
@@ -17,6 +22,7 @@ the rule's verdict per family; it decides nothing by itself.
 
     cargo build --release -j 2 --examples          (in engine/)
     .venv/bin/python tools/m3_gate.py --families knowledge,mcts
+    .venv/bin/python tools/m3_gate.py --families mcts --resign 400
     .venv/bin/python tools/m3_gate.py --families human --games 2 --clock 300   (smoke test)
 
 Writes the table to standard output and, with --report, to that file
@@ -33,6 +39,9 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_ABMATCH = os.path.join(ROOT, "engine", "target", "release", "examples", "abmatch")
+# With --tune: the screening build (cargo build --release --features tuning
+# --target-dir target/tuning --example abmatch).
+TUNING_ABMATCH = os.path.join(ROOT, "engine", "target", "tuning", "release", "examples", "abmatch")
 DEFAULT_OPENINGS = os.path.join(ROOT, "data", "openings-provisional.json")
 FAMILIES = ["human", "knowledge", "mcts", "planner"]
 SUMMARY = re.compile(
@@ -58,7 +67,10 @@ def run_match(args, family, mult):
         "--openings", args.openings,
         "--skip", str(args.skip),
         "--threads", str(args.threads),
+        "--resign", str(args.resign),
     ]
+    if args.tune:
+        command = [command[0]] + [x for item in args.tune for x in ("--tune", item)] + command[1:]
     started = time.monotonic()
     done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=args.timeout)
     seconds = time.monotonic() - started
@@ -101,11 +113,15 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--families", default=",".join(FAMILIES))
     ap.add_argument("--games", type=int, default=40)
-    ap.add_argument("--clock", type=int, default=2000, help="B of the node clock")
+    ap.add_argument("--clock", type=int, default=30000, help="B of the node clock (default: the league's 30,000)")
+    ap.add_argument("--resign", type=int, default=700,
+                    help="abmatch adjudication: both players see this many centipawns for 6 plies")
+    ap.add_argument("--tune", action="append", default=[],
+                    help="knob of a tuning build of abmatch (NAME=VALUE, repeatable; both players)")
     ap.add_argument("--mults", default="1,4", help="budget factors of the family's player")
     ap.add_argument("--skip", type=int, default=0, help="first opening")
     ap.add_argument("--threads", type=int, default=1)
-    ap.add_argument("--abmatch", default=DEFAULT_ABMATCH)
+    ap.add_argument("--abmatch", default=None, help="abmatch binary (default: the release build, with --tune the tuning build)")
     ap.add_argument("--engine", default=os.path.join(ROOT, "engine", "target", "release", "cec-engine"))
     ap.add_argument("--openings", default=DEFAULT_OPENINGS)
     ap.add_argument("--speed-nodes", type=int, default=1_000_000)
@@ -113,8 +129,11 @@ def main(argv=None):
     ap.add_argument("--timeout", type=float, default=36000.0)
     ap.add_argument("--report", default=None)
     args = ap.parse_args(argv)
+    if args.abmatch is None:
+        args.abmatch = TUNING_ABMATCH if args.tune else DEFAULT_ABMATCH
     if not os.path.isfile(args.abmatch):
-        raise SystemExit(f"{args.abmatch} not found: cargo build --release -j 2 --examples (in engine/)")
+        how = "--features tuning --target-dir target/tuning " if args.tune else ""
+        raise SystemExit(f"{args.abmatch} not found: cargo build --release -j 2 {how}--examples (in engine/)")
     if args.games % 2:
         raise SystemExit("--games must be even (colour-swapped pairs)")
     families = [f.strip() for f in args.families.split(",") if f.strip()]
@@ -145,7 +164,9 @@ def main(argv=None):
         "# 마일스톤 3 판정 대국",
         "",
         f"- 노드 시계 B = {args.clock:,}(기본분 30B, 추가분 B/2), 가문 표준 선수 대 알파베타 표준 선수(1배), 대진마다 {args.games}판, "
-        f"오프닝 `{os.path.relpath(args.openings, ROOT)}` {args.skip}번부터, `engine/examples/abmatch.rs`.",
+        f"오프닝 `{os.path.relpath(args.openings, ROOT)}` {args.skip}번부터, `engine/examples/abmatch.rs`"
+        f"(두 선수가 모두 {args.resign}센티폰 이상을 6수 연속 보면 판정)"
+        + (f", 손잡이 `{' '.join(args.tune)}`" if args.tune else "") + ".",
         "- Elo의 대괄호는 색을 바꾼 두 판을 단위로 한 95% 구간입니다. 판정이 아니라 설계를 계속 밀고 갈지 정하는 작은 대국입니다(13절).",
         "",
         "| 가문 | 예산 | 판 수 | 승무패 | 득점률 | Elo [95% 구간] | 수당 노드 (가문 / 알파베타) | 초당 노드 | 초 |",

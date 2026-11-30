@@ -12,12 +12,20 @@ from existing databases and each is played on from the adjudication point
 by referee against referee, without adjudication, to its natural end. Both
 sides use the referee profile and the referee budget of the adjudicated
 game itself (family pack included). The same game stored by several runs is
-taken once. The criterion is counted on 500 resignations and 200 draws
-(allowed: 5 and 10 flips); with fewer distinct games the check is reported
-as incomplete, never as passed.
+taken once. By default the sample comes from every measurement database of
+milestones 2 and 3 (data/m2/*.sqlite, data/m3/*.sqlite).
+
+Resignations: 500, at most 5 flips; with fewer distinct games the check is
+reported as incomplete, never as passed. Draws (spec since 2026-11-30):
+only draws adjudicated under the current draw rule count (the rule each
+game stored, compared with config/league.toml [adjudication]); 200, at
+most 10 flips. With fewer than 200 every collected draw is played on and at
+most 5% of them (rounded down) may flip, provided there are at least 59
+(DRAW_MIN_SAMPLE); with fewer the check is incomplete. The flip rate is
+always reported with its 95% interval.
 
     .venv/bin/python tools/m2_referee.py --games 200 --jobs 3
-    .venv/bin/python tools/m2_referee.py --sources data/m2/sensitivity.sqlite,data/m2/band.sqlite
+    .venv/bin/python tools/m2_referee.py --sources data/m2/sensitivity.sqlite,data/m3/league.sqlite
 
     .venv/bin/python tools/m2_referee.py --family knowledge --games 200 --skip-flips   (milestone 3: the
         alpha-beta referee against the perfect player of another family; reports/m3-referee-knowledge.md)
@@ -36,6 +44,7 @@ sys.path.insert(0, os.path.join(ROOT, "league"))
 
 from cec import budget as budget_mod  # noqa: E402
 from cec import elo, measure, profiles  # noqa: E402
+from cec.adjudication import AdjudicationSettings  # noqa: E402
 from cec.config import ConfigError  # noqa: E402
 from cec.game import _base_referee_profile  # noqa: E402
 from cec.seeds import DetRng, derive_seed  # noqa: E402
@@ -47,6 +56,58 @@ MATCH = "referee/vs-perfect"
 PASS_SCORE = 0.76
 RESIGN_ALLOWED = (5, 500)
 DRAW_ALLOWED = (10, 200)
+# Fewer than 200 draws: at most this share (permille, rounded down) may flip,
+# judged from this many draws on (the smallest sample in which 0 flips shows
+# a rate below 5% with one-sided 95% confidence, reports/m2-band.md).
+DRAW_SHARE_PERMILLE = 50
+DRAW_MIN_SAMPLE = 59
+# The settings that make up the draw rule; a draw adjudicated under other
+# values is not a sample of the current rule.
+DRAW_RULE_FIELDS = ("draw_after_ply", "draw_referee_cp", "draw_own_cp", "draw_plies")
+SOURCE_MILESTONES = ("m2", "m3")
+
+
+def current_draw_rule(config):
+    """The draw rule the configuration's games are played under, as a tuple
+    (the runner fills missing settings with the defaults the same way)."""
+    settings = AdjudicationSettings(config.adjudication).as_dict()
+    return tuple(settings[key] for key in DRAW_RULE_FIELDS)
+
+
+def stored_draw_rule(settings):
+    """The draw rule a stored game was played under (its adjudication
+    settings as stored), as a tuple. A missing value stays None, so a game
+    whose rule is not known is never taken for the current rule."""
+    return tuple((settings or {}).get(key) for key in DRAW_RULE_FIELDS)
+
+
+def flip_allowance(kind, played, available):
+    """(allowed flips, criterion size) for `played` replayed games of
+    `kind` out of `available` collected ones, or None while the check
+    cannot be judged. Resignations need 500. Draws: 200 allow 10 (the same
+    5% share for a larger sample). Fewer than 200 are judged at that share
+    only when every collected draw was played on (the shortfall is in the
+    collection, not in unfinished replays) and there are at least
+    DRAW_MIN_SAMPLE of them."""
+    if kind == "resign":
+        allowed, per = RESIGN_ALLOWED
+        return (allowed, per) if played >= per else None
+    if played < DRAW_ALLOWED[1] and (played < available or played < DRAW_MIN_SAMPLE):
+        return None
+    return played * DRAW_SHARE_PERMILLE // 1000, played
+
+
+def certain_failure(kind, flipped):
+    """True when `flipped` already exceeds what any complete sample allows."""
+    return flipped > (RESIGN_ALLOWED if kind == "resign" else DRAW_ALLOWED)[0]
+
+
+def default_sources(root):
+    """Every measurement database of milestones 2 and 3."""
+    paths = []
+    for milestone in SOURCE_MILESTONES:
+        paths += sorted(glob.glob(os.path.join(root, "data", milestone, "*.sqlite")))
+    return paths
 
 
 def referee_player(ctx, nodes, profile=None):
@@ -94,6 +155,7 @@ def collect_adjudicated(paths, own_db, engine_binary=None):
                     continue
                 referee = store.get_profile(game["referee_hash"]) if game["referee_hash"] else None
                 found[identity] = {
+                    "adjudication": json.loads(game["adjudication_json"] or "{}"),
                     "key": f"{tag}/{run_name}/{game['job_id']}",
                     "identity": identity,
                     "termination": game["termination"],
@@ -144,7 +206,8 @@ def flip_jobs(ctx, picked):
 
 def main(argv=None):
     parser = measure.parser_for(__doc__.splitlines()[0], default_games=200)
-    parser.add_argument("--sources", default=None, help="databases to sample adjudicated games from (default: data/<milestone>/*.sqlite)")
+    parser.add_argument("--sources", default=None,
+                        help="databases to sample adjudicated games from (default: data/m2/*.sqlite and data/m3/*.sqlite)")
     parser.add_argument("--resign-sample", type=int, default=500)
     parser.add_argument("--draw-sample", type=int, default=200)
     parser.add_argument("--max-games", type=int, default=measure.MAX_MATCH_GAMES, help="upper limit when the match is extended")
@@ -201,14 +264,17 @@ def main(argv=None):
         if args.sources:
             paths = [p.strip() for p in args.sources.split(",") if p.strip()]
         else:
-            paths = sorted(glob.glob(os.path.join(ctx.config.root, "data", ctx.milestone, "*.sqlite")))
+            paths = default_sources(ctx.config.root)
         if ctx.db_path not in paths and os.path.exists(ctx.db_path):
             paths.append(ctx.db_path)
         adjudicated, duplicates, foreign = collect_adjudicated(
             paths, ctx.db_path, None if args.any_build else ctx.build["binary_sha256"]
         )
         resigns = [a for a in adjudicated if a["termination"] == "adjudication_resign" and not a["armageddon"]]
-        draws = [a for a in adjudicated if a["termination"] == "adjudication_draw" and not a["armageddon"]]
+        all_draws = [a for a in adjudicated if a["termination"] == "adjudication_draw" and not a["armageddon"]]
+        # Only draws adjudicated under the current draw rule are samples of it.
+        current_rule = current_draw_rule(ctx.config)
+        draws = [a for a in all_draws if stored_draw_rule(a["adjudication"]) == current_rule]
         picked = sample(resigns, args.resign_sample, ctx.run_seed, "resign") + sample(
             draws, args.draw_sample, ctx.run_seed, "draw"
         )
@@ -221,6 +287,7 @@ def main(argv=None):
             "sources": paths,
             "duplicates": duplicates,
             "foreign": foreign,
+            "other_rule": len(all_draws) - len(draws),
         }
         wanted = {job["job_id"] for job in jobs}
         if jobs:
@@ -277,40 +344,67 @@ def main(argv=None):
             + f"Elo 차 {elo.format_elo(match_stats)}). 기준 76% 이상: {word}."
         )
     if flips is not None:
-        for kind, label, (allowed, per) in (("resign", "기권 판정", RESIGN_ALLOWED), ("draw", "무승부 판정", DRAW_ALLOWED)):
+        for kind, label in (("resign", "기권 판정"), ("draw", "무승부 판정")):
             bucket = flips[kind]
-            if bucket["played"] >= per:
-                ok = bucket["flipped"] <= allowed
-                verdicts.append(ok)
-                lo, hi = elo.wilson_interval(bucket["flipped"], bucket["played"])
-                lines.append(
-                    f"- {label} {bucket['played']}건을 심판끼리 끝까지 두었더니 결과가 달라진 판은 **{bucket['flipped']}건**입니다 "
-                    f"(비율 {bucket['flipped'] / bucket['played'] * 100:.1f}%, 95% 구간 {lo * 100:.1f}~{hi * 100:.1f}%). "
-                    f"기준 {per}건 중 {allowed}건 이하: {'통과' if ok else '초과'}."
-                )
-            elif bucket["played"]:
-                # Too few distinct games: the criterion cannot be judged.
-                # More flips than the whole criterion allows is a failure
-                # all the same.
-                failed = bucket["flipped"] > allowed
-                verdicts.append(False)
-                lo, hi = elo.wilson_interval(bucket["flipped"], bucket["played"])
-                lines.append(
-                    f"- {label}: **표본 부족.** 기준은 {per}건인데 서로 다른 판이 {bucket['played']}건뿐입니다 "
-                    f"(가져올 수 있는 판 {bucket['available']}건). 그중 결과가 달라진 판은 {bucket['flipped']}건입니다 "
-                    f"(비율 {bucket['flipped'] / bucket['played'] * 100:.1f}%, 95% 구간 {lo * 100:.1f}~{hi * 100:.1f}%). "
-                    + (
-                        f"이미 허용치 {allowed}건을 넘었으므로 **초과**입니다."
-                        if failed
-                        else f"{per}건을 채우기 전에는 **판정하지 않습니다**."
-                    )
-                )
-            else:
+            played, flipped = bucket["played"], bucket["flipped"]
+            full_allowed, full_per = RESIGN_ALLOWED if kind == "resign" else DRAW_ALLOWED
+            if not played:
                 verdicts.append(False)
                 lines.append(
-                    f"- {label}: **표본 없음.** 기준은 {per}건인데 표본으로 쓸 판이 없습니다 "
+                    f"- {label}: **표본 없음.** 기준은 {full_per}건인데 표본으로 쓸 판이 없습니다 "
                     f"(가져올 수 있는 판 {bucket['available']}건). 판정하지 않습니다."
                 )
+                continue
+            lo, hi = elo.wilson_interval(flipped, played)
+            rate_text = f"비율 {flipped / played * 100:.1f}%, 95% 구간 {lo * 100:.1f}~{hi * 100:.1f}%"
+            allowance = flip_allowance(kind, played, bucket["available"])
+            if allowance is not None:
+                allowed, per = allowance
+                ok = flipped <= allowed
+                verdicts.append(ok)
+                if per >= full_per:
+                    rule = f"기준 {full_per}건 중 {full_allowed}건 이하"
+                    if per > full_per:
+                        rule += f", {per}건이면 같은 비율로 {allowed}건 이하"
+                else:
+                    rule = (
+                        f"{full_per}건에 못 미쳐 모은 {per}건을 모두 두었으므로 같은 비율(5%, 내림)로 "
+                        f"{allowed}건 이하"
+                    )
+                lines.append(
+                    f"- {label} {played}건을 심판끼리 끝까지 두었더니 결과가 달라진 판은 **{flipped}건**입니다 "
+                    f"({rate_text}). {rule}: {'통과' if ok else '초과'}."
+                )
+                continue
+            # Too few distinct games (or replays still missing): the
+            # criterion cannot be judged. More flips than any complete
+            # sample allows is a failure all the same.
+            verdicts.append(False)
+            available = bucket["available"]
+            if kind == "resign":
+                need = full_per
+                head = f"기준은 {full_per}건인데 서로 다른 판이 {played}건뿐입니다 (가져올 수 있는 판 {available}건)."
+            elif played < available:
+                need = min(full_per, available)
+                head = (
+                    f"가져올 수 있는 판 {available}건 가운데 끝까지 둔 판이 {played}건뿐입니다 "
+                    f"(기준 {full_per}건, 모자라면 모은 건수 모두)."
+                )
+            else:
+                need = DRAW_MIN_SAMPLE
+                head = (
+                    f"같은 비율로 판정하려면 {DRAW_MIN_SAMPLE}건 이상(기준 {full_per}건)이 필요한데 "
+                    f"가져올 수 있는 서로 다른 판이 {played}건뿐입니다."
+                )
+            lines.append(
+                f"- {label}: **표본 부족.** {head} 그중 결과가 달라진 판은 {flipped}건입니다 "
+                f"({rate_text}). "
+                + (
+                    f"이미 허용치 {full_allowed}건을 넘었으므로 **초과**입니다."
+                    if certain_failure(kind, flipped)
+                    else f"{need}건을 채우기 전에는 **판정하지 않습니다**."
+                )
+            )
     lines.append("")
 
     if match_stats is not None:
@@ -355,6 +449,12 @@ def main(argv=None):
             "",
             "- 판정이 난 시점까지의 수순을 그대로 두고, 그 뒤를 심판 프로필 둘이 판정 없이 끝까지 둡니다. "
             "두 쪽 모두 그 판을 판정한 심판의 프로필(가문 팩 포함)과 심판 예산을 수마다 고정 노드로 씁니다.",
+            f"- 무승부 판정은 지금 설정의 무승부 판정 기준({ctx.config.adjudication['draw_after_ply']}수 이후, 심판 "
+            f"±{ctx.config.adjudication['draw_referee_cp']}센티폰, 두 선수 ±{ctx.config.adjudication['draw_own_cp']}센티폰, "
+            f"{ctx.config.adjudication['draw_plies']}수 연속)으로 둔 판만 셉니다 "
+            f"(다른 기준으로 둔 판이라 뺀 무승부 판정 {flips['other_rule']}건). "
+            f"{DRAW_ALLOWED[1]}건에 못 미치면 모은 건수를 모두 두어 같은 비율(5%, 내림)로 판정하고, "
+            f"{DRAW_MIN_SAMPLE}건 미만이면 판정하지 않습니다.",
             f"- 여러 실행에 똑같이 저장된 판은 한 번만 셉니다 (겹쳐서 뺀 기록 {flips['duplicates']}건). "
             + (
                 "엔진 빌드를 가리지 않고 모았습니다."

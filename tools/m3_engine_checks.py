@@ -70,8 +70,10 @@ Sections that run only when named with --only (docs/m3-families.md 11.2):
                --ref-engine must keep 98% unless the machine is busy
     memory     peak memory (VmHWM) of MCTS at Hash 16 after go nodes
                --memory-nodes, and of the planner with the pack
-    convert    won K+Q v K and K+R v K endings (10 each): MCTS must mate in
-               all; the other families report
+    convert    won K+Q v K and K+R v K endings (10 each) played out without
+               adjudication: a diagnostic for every family (decision 8; the
+               acceptance test under league adjudication is
+               tools/m3_convert.py)
     families   the common bundle (nodes, clock, repeat, book, referee, seed,
                talent, stop) for every family in --families
 
@@ -387,13 +389,21 @@ def check_lines(rep, s, board, legal, profile, chk, searchmoves=None, base=None,
             if vals["treefull"] == 1 and base is not None:
                 rep.seen("mcts tree full")
             chk(st.get("stylenodes") == "0", "mcts: stylenodes is not 0", f"{s.notes}")
-            # No finished playout and no root verification round (which gives
-            # every root child a first visit): the fallback move.
-            if vals["playouts"] == 0 and len(legal) > 1 and (eff["pack"] == 0 or st.get("rootverify") == "0"):
+            # No finished playout and no root child in the tree: the fallback
+            # move (docs/m3-families.md 7.8). Without the pack a root child
+            # only enters through a playout. With the pack a finished root
+            # verification round gives every root child a first visit, and an
+            # unfinished first round (`rootverify=0`) gives one to the children
+            # it reached (their quiescence value), so the fallback needs
+            # `rootverify=0` and no tree node besides the root.
+            no_root_child = eff["pack"] == 0 or (st.get("rootverify") == "0" and vals["treenodes"] == 1)
+            if vals["playouts"] == 0 and len(legal) > 1 and no_root_child:
                 chk(st.get("style") == "off" and st.get("reason") in ("depth", "forced"),
                     "mcts: no finished playout but not style=off reason=depth", f"{s.notes}")
             if vals["playouts"] == 0 and eff["pack"] >= 1 and st.get("rootverify") != "0":
                 rep.seen("mcts move from the root verification alone")
+            if vals["playouts"] == 0 and eff["pack"] >= 1 and st.get("rootverify") == "0" and vals["treenodes"] > 1:
+                rep.seen("mcts move from an unfinished first root verification round")
             if vals["playouts"] < 64:
                 chk(st.get("style") == "off", "mcts: style choice with fewer than 64 playouts", f"{s.notes}")
             if eff["pack"] == 0:
@@ -419,7 +429,11 @@ def check_lines(rep, s, board, legal, profile, chk, searchmoves=None, base=None,
         check_plan_line(rep, st, chk)
         if eff["pack"] >= 1:
             pc = st.get("plancheck")
-            chk(pc in ("kept", "overruled"), "planner: malformed plancheck line", f"{s.notes}")
+            chk(pc in ("skipped", "kept", "overruled"), "planner: malformed plancheck line", f"{s.notes}")
+            if pc == "skipped":
+                rep.seen("planner check skipped")
+            elif pc == "kept":
+                rep.seen("planner check kept")
             op = st.get("oppplan")
             chk(op == "-" or op in PLANS + ["none"], "planner: unknown oppplan", f"{s.notes}")
             if eff["pack"] < 2:
@@ -2437,8 +2451,10 @@ def convert_game(attacker, defender, fen, nodes, max_plies=200):
 def section_convert(rep, args):
     """Won K+Q v K and K+R v K endings, 10 each (docs 7.16): the family's
     standard player (focus and mental 20) at --convert-nodes per move
-    against the standard alpha-beta defender. MCTS must mate in all 20; the
-    other families only report."""
+    against the standard alpha-beta defender, without adjudication. Since
+    decision 8 (reports/m3-decisions.md) this only reports, for every
+    family; MCTS's acceptance test is tools/m3_convert.py under league
+    adjudication. An illegal move still fails."""
     positions = [("KQK", f) for f in won_endings(args.seed * 7 + 1, chess.QUEEN, args.convert_positions)]
     positions += [("KRK", f) for f in won_endings(args.seed * 7 + 2, chess.ROOK, args.convert_positions)]
     for family in args.families:
@@ -2451,12 +2467,9 @@ def section_convert(rep, args):
                                node_clock=False)
             tally = {}
             for kind, fen in positions:
-                result, plies = convert_game(attacker, defender, fen, args.convert_nodes)
+                result, _ = convert_game(attacker, defender, fen, args.convert_nodes)
                 tally.setdefault(kind, []).append(result)
                 rep.check(result != "illegal", f"convert: {family} played an illegal move", fen)
-                if family == "mcts":
-                    rep.check(result == "mate", "convert: MCTS did not mate a won ending",
-                              f"{kind} {fen}: {result} after {plies} plies (go nodes {args.convert_nodes})")
             text = ", ".join(f"{k} {v.count('mate')}/{len(v)} mate" for k, v in sorted(tally.items()))
             others = {r for v in tally.values() for r in v if r != "mate"}
             print(f"  convert: {family}: {text}" + (f" (other ends: {sorted(others)})" if others else ""), flush=True)

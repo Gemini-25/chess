@@ -17,8 +17,10 @@ path = "src/main.rs"
 [dependencies]
 
 [features]
-# Development only: lets `examples/abmatch` replace the feature set of a
-# family-pack level (`--pack-mask`). League builds never enable it.
+# Development only (screening builds): lets `examples/abmatch` replace the
+# feature set of a family-pack level (`--pack-mask`) and adds the knob store
+# (`src/tuning.rs`) with the UCI option `Tune`. League builds never enable it;
+# without it every knob is its call-site constant.
 tuning = []
 
 [profile.release]

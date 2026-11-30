@@ -56,6 +56,14 @@ impl Widening {
         Widening { base8, slope8 }
     }
 
+    /// The widening times `permille` / 1000 (1000: unchanged).
+    pub fn scaled(self, permille: u64) -> Widening {
+        if permille == 1000 {
+            return self;
+        }
+        Widening { base8: self.base8 * permille / 1000, slope8: self.slope8 * permille / 1000 }
+    }
+
     /// Children to be opened at a position with `visits` visits and
     /// `stub_len` legal moves.
     pub fn target(&self, visits: u32, stub_len: u16) -> u16 {

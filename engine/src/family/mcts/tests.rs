@@ -14,7 +14,7 @@ use crate::family::common::scale::{Q_MAX, Q_PROVEN};
 use crate::family::common::setup::table_entries;
 use crate::family::{EngineOptions, Score, SilentMonitor, MATE_SCORE};
 use crate::limits::Limits;
-use crate::types::Color;
+use crate::types::{Color, Move};
 
 const MIDDLEGAME: &str = "r2q1rk1/pp2bppp/2n1bn2/3p4/3P4/2NBBN2/PP3PPP/R2Q1RK1 w - - 4 11";
 const KIWIPETE: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
@@ -80,6 +80,13 @@ fn the_accounting_sizes_hold_and_the_mix_is_within_the_spec() {
     assert_eq!(MctsConfig::current(), MctsConfig::LEAGUE);
     assert_eq!(MctsConfig::LEAGUE.count_rule, CountRule::Rewalk);
     const { assert!(!MctsConfig::LEAGUE.tree_reuse && !MctsConfig::LEAGUE.expand_eval) };
+    // The redesign of 2026-11-30 (docs 7.19): priors with threat, escape and
+    // exchange terms (and the bare-king term, decision 8), leaves in a
+    // 100 cp window and the reported score on the referee's scale; C and
+    // R1 stay off.
+    assert_eq!((MctsConfig::LEAGUE.prior_rule, MctsConfig::LEAGUE.leaf_window), (1, 100));
+    const { assert!(MctsConfig::LEAGUE.prior_bare_king && MctsConfig::LEAGUE.report_table) };
+    const { assert!(!MctsConfig::LEAGUE.leaf_see && !MctsConfig::LEAGUE.leaf_ply && MctsConfig::LEAGUE.leaf_depth == 0) };
 }
 
 #[test]
@@ -158,6 +165,30 @@ fn priors_are_ranked_and_sum_to_about_a_thousand() {
     let moves: Vec<Move> = p.legal_moves().as_slice().to_vec();
     priors(&p, &moves, &mcts_eval(&standard().effective()), &mut out);
     assert!(p.gives_check(out[0].0), "{}", out[0].0);
+}
+
+#[test]
+fn prior_rule_one_ranks_the_escape_of_an_attacked_piece_first() {
+    use super::prior::{priors_opt, PriorOpts};
+    // The black queen on f6 stands attacked by the knight on d5 (a game of
+    // the screening, reports/m3-mcts.md 11): rule 0 ranks a queen move only
+    // by its square values, rule 1 ranks a safe queen move first among the
+    // quiet moves, ahead of everything but the captures and checks.
+    let p = pos("r1b1k2r/pp1p1ppp/3n1q2/3Np3/1P6/3B4/1PP1NPPP/R1B1K2R b KQkq - 0 12");
+    let moves: Vec<Move> = p.legal_moves().as_slice().to_vec();
+    let eval = mcts_eval(&standard().effective());
+    let mut plain = Vec::new();
+    priors_opt(&p, &moves, &eval, PriorOpts::PLAIN, &mut plain);
+    let mut out = Vec::new();
+    priors(&p, &moves, &eval, &mut out);
+    assert_eq!(out, plain, "rule 0 is `priors`");
+    priors_opt(&p, &moves, &eval, PriorOpts { rule: 1, bare_king: 0 }, &mut out);
+    let quiet = |m: Move| !m.is_capture() && !m.is_promotion() && !p.gives_check(m);
+    let first_quiet = out.iter().map(|&(m, _)| m).find(|&m| quiet(m)).unwrap();
+    assert_eq!(first_quiet.from_sq(), p.parse_uci_move("f6d8").unwrap().from_sq(), "{first_quiet}");
+    assert!(crate::eval::see(&p, first_quiet) >= 0);
+    let rank = |v: &[(Move, u16)], uci: &str| v.iter().position(|&(m, _)| m == p.parse_uci_move(uci).unwrap()).unwrap();
+    assert!(rank(&out, "f6d8") < rank(&plain, "f6d8"));
 }
 
 // ----- selection ------------------------------------------------------------------------
@@ -354,7 +385,8 @@ fn a_move_proven_lost_late_does_not_hide_the_other_moves() {
     // Floor: 25 % of 300 = 75 visits; stub 3 (10 visits) is below it.
     assert_eq!(d.stub, Some(2), "{d:?}");
     assert!(!d.proven);
-    assert_eq!(d.score, crate::family::common::scale::q_to_cp(40_000));
+    // The reported score is on the referee's scale (decision 5 (a)).
+    assert_eq!(d.score, super::report::report_cp(crate::family::common::scale::q_to_cp(40_000)));
     assert_eq!(d.pv.len(), 1);
     // Every visited move lost and one move never entered: that move, with
     // the root's static evaluation (no false mate).
@@ -437,16 +469,24 @@ fn every_playout_uses_at_least_one_node() {
 
 #[test]
 fn tiny_limits_fall_back_to_the_first_move() {
+    // Without a finished playout the move is the fallback (docs 7.8). A leaf
+    // searched in a window (`MCTS_LEAF_WINDOW_CP`) can end on its stand-pat
+    // value without a node, so one node may already finish a playout.
     let p = pos(MIDDLEGAME);
     for n in [0u64, 1, 2, 5] {
-        let mut m = Mcts::with_config(test_config());
-        let r = run(&mut m, &standard(), &p, &Limits::nodes(n));
-        assert_eq!(r.nodes, n);
-        assert!(p.legal_moves().contains(r.best_move.unwrap()));
-        assert_eq!(r.pv, vec![r.best_move.unwrap()]);
-        assert_eq!(extra(&r, "style"), Some("off reason=depth"));
-        assert_eq!(stats(&m).playouts, 0);
-        assert!(matches!(r.score, Score::Cp(_)));
+        for cfg in [test_config(), MctsConfig { leaf_window: 0, ..test_config() }] {
+            let mut m = Mcts::with_config(cfg);
+            let r = run(&mut m, &standard(), &p, &Limits::nodes(n));
+            assert_eq!(r.nodes, n);
+            assert!(p.legal_moves().contains(r.best_move.unwrap()));
+            assert_eq!(r.pv.first(), r.best_move.as_ref());
+            assert!(matches!(r.score, Score::Cp(_)));
+            assert_eq!(extra(&r, "style"), Some("off reason=depth"), "fewer than 64 playouts");
+            if n == 0 || cfg.leaf_window == 0 {
+                assert_eq!(stats(&m).playouts, 0, "{n}");
+                assert_eq!(r.pv, vec![r.best_move.unwrap()]);
+            }
+        }
     }
 }
 
@@ -834,6 +874,82 @@ fn expand_eval_enters_the_first_children_and_counts_them() {
     let mut plain = Mcts::with_config(test_config());
     assert_ne!(run(&mut plain, &standard(), &pos(MIDDLEGAME), &Limits::nodes(8000)), r);
     assert!(stats(&plain).walk < st.walk);
+}
+
+/// The redesign levers (reports/m3-decisions.md 4): every node is still a
+/// walk, leaf or verification node, the search is exactly reproducible,
+/// and the cheaper leaves (W, C) give more playouts for the same nodes.
+#[test]
+fn redesign_levers_keep_the_node_formula_and_reproduce() {
+    let plain_cfg = MctsConfig { prior_rule: 0, leaf_window: 0, ..test_config() };
+    let mut plain = Mcts::with_config(plain_cfg);
+    run(&mut plain, &standard(), &pos(MIDDLEGAME), &Limits::nodes(20_000));
+    let base = stats(&plain).playouts;
+    let levers = [
+        ("W", MctsConfig { leaf_window: 100, ..plain_cfg }, true),
+        ("C", MctsConfig { leaf_see: true, ..plain_cfg }, true),
+        ("P", MctsConfig { prior_rule: 1, ..plain_cfg }, false),
+        ("R1", MctsConfig { leaf_ply: true, ..plain_cfg }, false),
+        ("R1 depth", MctsConfig { leaf_depth: 1, ..plain_cfg }, false),
+        ("qprior", MctsConfig { qprior: 6, expand_eval: true, ..plain_cfg }, false),
+    ];
+    for (name, cfg, cheaper) in levers {
+        let mut m = Mcts::with_config(cfg);
+        let r = run(&mut m, &standard(), &pos(MIDDLEGAME), &Limits::nodes(20_000));
+        let st = stats(&m);
+        assert_eq!(r.nodes, 20_000, "{name}");
+        assert_eq!(r.nodes, st.walk + st.leaf_q + st.verify, "{name}");
+        assert!(st.playouts > 0, "{name}");
+        if cheaper {
+            assert!(st.playouts > base, "{name}: {} playouts, plain {base}", st.playouts);
+        }
+        let mut again = Mcts::with_config(cfg);
+        assert_eq!(run(&mut again, &standard(), &pos(MIDDLEGAME), &Limits::nodes(20_000)), r, "{name}");
+    }
+}
+
+#[test]
+fn the_reported_score_follows_the_table() {
+    // The table maps the score; the move and its line stay those of the
+    // plain report.
+    let mut on = Mcts::with_config(test_config());
+    let mut off = Mcts::with_config(MctsConfig { report_table: false, ..test_config() });
+    for fen in [MIDDLEGAME, "8/8/4k3/6K1/8/6R1/8/8 w - - 0 1"] {
+        let a = run(&mut on, &standard(), &pos(fen), &Limits::nodes(6000));
+        let b = run(&mut off, &standard(), &pos(fen), &Limits::nodes(6000));
+        assert_eq!((a.best_move, &a.pv), (b.best_move, &b.pv), "{fen}");
+        match (a.score, b.score) {
+            (Score::Cp(x), Score::Cp(y)) => assert_eq!(x, super::report::report_cp(y), "{fen}"),
+            (x, y) => assert_eq!(x, y, "{fen}"),
+        }
+    }
+}
+
+#[test]
+fn draws_by_the_rules_are_reported_with_the_draw_value() {
+    // A root move that ends the game in a draw by the rules has an exact
+    // value; it is reported as `DrawScore` (not through the table), as in
+    // every other family. tools/m3_search_checks.py draws checks the same.
+    let quiet = profile(r#""abilities": {"opening": 1, "focus": 20, "mental": 20}"#);
+    let go = |p: &Position, draw_score: i32, nodes: u64| {
+        let mut m = Mcts::with_config(test_config());
+        let options = EngineOptions { draw_score, ..options() };
+        let limits = Limits::nodes(nodes);
+        let request = SearchRequest { position: p, limits: &limits, profile: &quiet, options: &options };
+        m.search(&request, &mut SilentMonitor)
+    };
+    for ds in [0, 60, -60, 150] {
+        let r = go(&pos("8/8/4k3/8/8/4K3/8/8 w - - 0 1"), ds, 5000);
+        assert_eq!(r.score, Score::Cp(ds), "bare kings, DrawScore {ds}");
+    }
+    // The losing side at half-move 99: every move draws.
+    let r = go(&pos("8/8/8/4k3/8/8/8/K2Q4 b - - 99 120"), 40, 20_000);
+    assert_eq!(r.score, Score::Cp(40));
+    // Black takes the third repetition with a draw value of +150.
+    let rep = after_moves("g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1");
+    let r = go(&rep, 150, 20_000);
+    assert_eq!((r.best_move.map(Move::to_uci), r.score), (Some("f6g8".to_string()), Score::Cp(150)));
+    assert_ne!(super::report::report_cp(150), 150, "the table would change the draw value");
 }
 
 /// Diagnostic (run with `--ignored --nocapture`): the root statistics of a

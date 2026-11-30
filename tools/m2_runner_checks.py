@@ -728,18 +728,21 @@ def section_adjudication(c, env):
         c.equal("adjudication/failed and confirmed re-check are both logged", log, [(11, False), (21, True)])
 
     # -- draw ------------------------------------------------------------------
-    both("draw: everything 0.00 -> draw at ply 100 (plies 81..100)", ("1/2-1/2", "adjudication_draw", 100),
+    # The rule since 2026-11-30 (config/league.toml [adjudication]): after
+    # ply 80, referee within +-0.10 and both players within +-1.00 for 16
+    # plies, so the earliest draw is ply 96.
+    both("draw: everything 0.00 -> draw at ply 96 (plies 81..96)", ("1/2-1/2", "adjudication_draw", 96),
          referee_cp=0, own_white=0, own_black=0)
-    both("draw thresholds are inclusive (referee 0.10, players +-0.50)", ("1/2-1/2", "adjudication_draw", 100),
-         referee_cp=-10, own_white=50, own_black=-50)
+    both("draw thresholds are inclusive (referee 0.10, players +-1.00)", ("1/2-1/2", "adjudication_draw", 96),
+         referee_cp=-10, own_white=100, own_black=-100)
     both("no draw at referee 0.11", ("1/2-1/2", "move_cap", 500), referee_cp=11, own_white=0, own_black=0)
-    both("no draw when one player sees 0.51", ("1/2-1/2", "move_cap", 500), referee_cp=0, own_white=0, own_black=51)
-    both("draw streak broken at ply 95 -> draw at ply 115", ("1/2-1/2", "adjudication_draw", 115),
+    both("no draw when one player sees 1.01", ("1/2-1/2", "move_cap", 500), referee_cp=0, own_white=0, own_black=101)
+    both("draw streak broken at ply 95 -> draw at ply 111", ("1/2-1/2", "adjudication_draw", 111),
          referee_cp=plies_table(0, {95: 30}), own_white=0, own_black=0)
-    both("draw re-check fails at ply 100 -> draw at ply 120", ("1/2-1/2", "adjudication_draw", 120),
-         referee_cp=0, own_white=0, own_black=0, recheck=plies_table(0, {100: 40}))
+    both("draw re-check fails at ply 96 -> draw at ply 112", ("1/2-1/2", "adjudication_draw", 112),
+         referee_cp=0, own_white=0, own_black=0, recheck=plies_table(0, {96: 40}))
     both("plies before 81 do not count even when everything was level from the start",
-         ("1/2-1/2", "adjudication_draw", 100), referee_cp=plies_table(0, {80: 0}), own_white=0, own_black=0)
+         ("1/2-1/2", "adjudication_draw", 96), referee_cp=plies_table(0, {80: 0}), own_white=0, own_black=0)
     # Resignation wins over a draw streak that completes on the same ply: not constructible (|ref| differs).
 
     # -- move cap --------------------------------------------------------------
@@ -760,8 +763,8 @@ def section_adjudication(c, env):
             board.push_uci(uci)
         fen8 = board.fen()
         result, _ = scripted_game(env, quiet[8:], referee_cp=0, own_white=0, own_black=0, fen=fen8)
-        c.equal("adjudication/an 8-ply opening counts towards the 80 plies (draw at game ply 100 = 92 plies after the opening)",
-                outcome(result), ("1/2-1/2", "adjudication_draw", 92))
+        c.equal("adjudication/an 8-ply opening counts towards the 80 plies (draw at game ply 96 = 88 plies after the opening)",
+                outcome(result), ("1/2-1/2", "adjudication_draw", 88))
         result, _ = scripted_game(env, quiet[8:], referee_cp=200, own_white=200, own_black=200, fen=fen8, mode="on_demand")
         c.equal("adjudication/an 8-ply opening counts towards the 500-ply cap (492 plies after the opening)",
                 outcome(result), ("1/2-1/2", "move_cap", 492))
@@ -770,7 +773,7 @@ def section_adjudication(c, env):
 
     # -- armageddon: a drawn game is a black win ---------------------------------
     result, _ = scripted_game(env, quiet, referee_cp=0, own_white=0, own_black=0, armageddon=True)
-    c.equal("adjudication/armageddon: adjudicated draw counts as 0-1", outcome(result), ("0-1", "adjudication_draw", 100))
+    c.equal("adjudication/armageddon: adjudicated draw counts as 0-1", outcome(result), ("0-1", "adjudication_draw", 96))
 
 
 # =============================================================================

@@ -16,7 +16,7 @@
 //! Vision, killers, the transposition table, null moves and late move
 //! reductions are those of alpha-beta; the alpha-beta pack is never on.
 
-use crate::eval::plan::{fits, PlanEval, PlanId, Target};
+use crate::eval::plan::{fits, PlanEval, PlanId, Target, PLAN_DECIDED_CP};
 use crate::eval::evaluate_with;
 use crate::family::alphabeta::ordering::{pick_next, score_moves, SCORE_KILLER};
 use crate::family::alphabeta::search::{
@@ -26,13 +26,56 @@ use crate::family::alphabeta::search::{
 use crate::family::common::tt::{score_from_tt, score_to_tt, Bound};
 use crate::family::{MATE_BOUND, MATE_SCORE, MAX_PLY};
 use crate::movegen::{generate_legal, MoveList, MAX_MOVES};
+use crate::tuning::{self, Knob};
+use crate::position::Position;
 use crate::types::{Move, Square, NO_SQUARE};
 
 /// Ordering value of a quiet move that fits the plan (behind the killers,
 /// ahead of every history value).
 pub const SCORE_PLAN: i32 = SCORE_KILLER - 4;
-/// Bonus of a root move that fits the plan (centipawns).
-pub const PLAN_ROOT_BONUS_CP: i32 = 20;
+/// Quiet moves that fit the plan are ordered at `SCORE_PLAN` (the
+/// screening build's knob `planner.plan_order` can switch it off).
+pub const PLAN_ORDER: bool = true;
+/// Bonus of a root move that fits the plan (centipawns). 50 since
+/// reports/m3-decisions.md, decision 7 (with `PLAN_EVAL_PERMILLE` 3000).
+pub const PLAN_ROOT_BONUS_CP: i32 = 50;
+/// A position whose plan-search score reaches this magnitude (or a mate)
+/// is decided: the pack's check does not run there (`plan_decided`).
+pub const PLAN_CHECK_DECIDED_CP: i32 = PLAN_DECIDED_CP;
+
+/// Does root move `m` of `pos` get the root bonus of `plan`: it fits the
+/// plan and does not end the game in a draw by the rules at once
+/// (threefold repetition, the fifty-move rule, insufficient material,
+/// stalemate)? Such a move carries no plan on, and its score stays the
+/// player's draw value.
+pub fn gets_root_bonus(pos: &Position, plan: Option<(PlanId, Target)>, m: Move) -> bool {
+    let Some((plan, target)) = plan else {
+        return false;
+    };
+    if !fits(plan, target, pos, m) {
+        return false;
+    }
+    let mut p = pos.clone();
+    p.make_move(m);
+    let no_moves = p.legal_moves().is_empty();
+    let draw = (no_moves && !p.in_check())
+        || (!no_moves && (p.is_insufficient_material() || p.is_fifty_move_draw() || p.is_search_repetition(1)));
+    !draw
+}
+
+/// Did the plan enter the plan search's decision: its best move `best`
+/// (score `score`) got the root bonus, in a position that is not decided?
+/// Only then does the pack's check run (reports/m3-decisions.md, decision
+/// 11 (b)).
+pub fn plan_decided(root_fits: &[Move], best: Move, score: i32) -> bool {
+    root_fits.contains(&best) && !decided(score)
+}
+
+/// A plan-search score of a decided position (`PLAN_CHECK_DECIDED_CP` or
+/// more either way, mates included).
+pub fn decided(score: i32) -> bool {
+    score.abs() >= PLAN_CHECK_DECIDED_CP
+}
 
 /// The tree policy of the planner family.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,11 +93,27 @@ pub struct PlannerTree {
     /// Root bonus of a fitting root move (`PLAN_ROOT_BONUS_CP`; tests set
     /// 0).
     pub root_bonus_cp: i32,
+    /// Quiet moves that fit the plan get `SCORE_PLAN` (a screening knob,
+    /// always on in league builds).
+    pub plan_order: bool,
+    /// The family pack: the whole allowance of the move when the search
+    /// runs under the check's lower cap. Reaching the cap, the search
+    /// keeps going up to this limit unless the plan entered its decision
+    /// (`plan_decided`), in which case it stops and the check follows.
+    pub extend_to: Option<u64>,
 }
 
 impl PlannerTree {
     pub fn new(plan: Option<(PlanId, Target)>, eval: PlanEval, style_cap: u64) -> PlannerTree {
-        PlannerTree { plan, eval, style_cap, root_fits: Vec::new(), root_bonus_cp: PLAN_ROOT_BONUS_CP }
+        PlannerTree {
+            plan,
+            eval,
+            style_cap,
+            root_fits: Vec::new(),
+            root_bonus_cp: tuning::value(Knob::PlRootBonus, PLAN_ROOT_BONUS_CP as i64) as i32,
+            plan_order: tuning::value(Knob::PlOrder, PLAN_ORDER as i64) != 0,
+            extend_to: None,
+        }
     }
 
     /// The root moves that fit the plan.
@@ -83,33 +142,11 @@ impl TreePolicy for PlannerTree {
         s.plan_eval()
     }
 
-    /// Finds the root moves that fit the plan. A move that ends the game in
-    /// a draw by the rules at once (threefold repetition, the fifty-move
-    /// rule, insufficient material, stalemate) gets no bonus: it carries
-    /// no plan on, and its score stays the player's draw value.
+    /// Finds the root moves that get the root bonus (`gets_root_bonus`).
     fn init_root(s: &mut Searcher<'_, Self>) {
-        let fitting: Vec<Move> = match s.tree.plan {
-            Some((plan, target)) => {
-                let mut p = s.pos.clone();
-                s.root_moves
-                    .iter()
-                    .map(|r| r.mv)
-                    .filter(|&m| fits(plan, target, &s.pos, m))
-                    .filter(|&m| {
-                        p.make_move(m);
-                        let no_moves = p.legal_moves().is_empty();
-                        let draw = (no_moves && !p.in_check())
-                            || (!no_moves
-                                && (p.is_insufficient_material()
-                                    || p.is_fifty_move_draw()
-                                    || p.is_search_repetition(1)));
-                        p.unmake_move();
-                        !draw
-                    })
-                    .collect()
-            }
-            None => Vec::new(),
-        };
+        let plan = s.tree.plan;
+        let fitting: Vec<Move> =
+            s.root_moves.iter().map(|r| r.mv).filter(|&m| gets_root_bonus(&s.pos, plan, m)).collect();
         s.tree.root_fits = fitting;
     }
 
@@ -126,6 +163,26 @@ impl TreePolicy for PlannerTree {
     #[inline]
     fn style_node_cap(s: &Searcher<'_, Self>) -> u64 {
         s.tree.style_cap
+    }
+
+    /// The pack's cap is reached: the search keeps every node of the move
+    /// unless the plan entered its decision so far (the best root move
+    /// adopted so far got the root bonus and the position is not decided).
+    fn extend_node_limit(s: &mut Searcher<'_, Self>) -> bool {
+        let Some(full) = s.tree.extend_to else {
+            return false;
+        };
+        if s.node_limit >= full {
+            return false;
+        }
+        if let Some((best, score, _)) = &s.best {
+            if plan_decided(&s.tree.root_fits, *best, *score) {
+                return false;
+            }
+        }
+        s.tree.extend_to = None;
+        s.node_limit = full;
+        true
     }
 }
 
@@ -245,7 +302,7 @@ impl Searcher<'_, PlannerTree> {
         );
         let side = self.pos.side_to_move();
         // The plan moves of the planner, right behind the killers.
-        if side == self.root_side {
+        if side == self.root_side && self.tree.plan_order {
             if let Some((plan, target)) = self.tree.plan {
                 for (i, &m) in list.iter().enumerate() {
                     if !m.is_capture() && !m.is_promotion() && scores[i] < SCORE_PLAN && fits(plan, target, &self.pos, m)

@@ -132,11 +132,16 @@ resign_referee_cp = 500
 resign_own_cp = 300
 resign_plies = 10
 # Draw: after draw_after_ply plies, referee within +-draw_referee_cp and both
-# players within +-draw_own_cp for draw_plies consecutive plies.
+# players within +-draw_own_cp for draw_plies consecutive plies. Since
+# 2026-11-30 (user decision 2, reports/m3-decisions.md) the players' window is
+# +-1 pawn for 16 plies, was +-0.5 pawn for 20: the old rule adjudicated 5 of
+# 1,640 milestone 2 games, too few for the referee check's 200 draws; the new
+# one adjudicates 18 of the 840 band games, and all 18 ended drawn when the
+# referees played them on (reports/m2-band.md).
 draw_after_ply = 80
 draw_referee_cp = 10
-draw_own_cp = 50
-draw_plies = 20
+draw_own_cp = 100
+draw_plies = 16
 # Longest game in plies (250 moves by each side); a draw when reached.
 max_plies = 500
 

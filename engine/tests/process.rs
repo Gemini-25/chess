@@ -537,3 +537,38 @@ fn immediate_end_of_input_exits_cleanly() {
     assert!(p.read_to_end().is_empty());
     assert!(p.wait_exit().success());
 }
+
+/// The screening knobs (`crate::tuning`) exist only in builds with the cargo
+/// feature `tuning`; a league build neither lists nor accepts `Tune`, and
+/// a screening build without a knob set plays like a league build.
+#[test]
+fn tune_option_exists_only_in_screening_builds() {
+    let search = |tune: &str| {
+        let script = format!(
+            "setoption name Profile value {{\"family\":\"mcts\",\"abilities\":{{\"opening\":1}}}}\n{tune}\
+             position fen r2q1rk1/pp2bppp/2n1bn2/3p4/3P4/2NBBN2/PP3PPP/R2Q1RK1 w - - 4 11\ngo nodes 3000\nquit\n"
+        );
+        run_script(script.as_bytes()).into_iter().filter(|l| l.starts_with("info") || is_bestmove(l)).collect::<Vec<_>>()
+    };
+    let listing = run_script(b"uci\nsetoption name Tune value mcts.mix=300\nisready\nquit\n");
+    let plain = search("");
+    if cfg!(feature = "tuning") {
+        assert!(listing.iter().any(|l| l == "option name Tune type string default <empty>"), "{listing:?}");
+        assert!(listing.iter().any(|l| l == "info string tune mcts.mix=300"), "{listing:?}");
+        // A bad setting is refused as a whole.
+        let bad = run_script(b"setoption name Tune value mcts.mix=300 mcts.mix=1\nisready\nquit\n");
+        assert!(bad.iter().any(|l| l.starts_with("info string setoption Tune: mcts.mix")), "{bad:?}");
+        let mut defaults = search("setoption name Tune value default\n");
+        assert_eq!(defaults.remove(0), "info string tune default");
+        assert_eq!(defaults, plain);
+        let mut tuned = search("setoption name Tune value mcts.cpuct=100000\n");
+        assert_eq!(tuned.remove(0), "info string tune mcts.cpuct=100000");
+        assert_ne!(tuned, plain, "the knob changes nothing");
+        // Later options do not undo the knobs; Tune default undoes them.
+        let after = search("setoption name Tune value mcts.cpuct=100000\nsetoption name Hash value 16\n");
+        assert_eq!(after[1..], tuned[..]);
+    } else {
+        assert!(!listing.iter().any(|l| l.contains("Tune type")), "{listing:?}");
+        assert!(listing.iter().any(|l| l == "info string unknown option: Tune"), "{listing:?}");
+    }
+}

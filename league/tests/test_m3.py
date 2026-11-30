@@ -28,8 +28,11 @@ if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
 
 import m3_balance  # noqa: E402
+import m3_convert  # noqa: E402
 import m3_league  # noqa: E402
+import m3_pair  # noqa: E402
 import m3_rates  # noqa: E402
+import m3_screen  # noqa: E402
 import m3_style  # noqa: E402
 
 
@@ -464,6 +467,48 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaises(ConfigError):
             m3_league.schedule(roster, 4, self.openings(3), 2026)
 
+    def test_trial_league_draw_rate_on_same_ability_pairs(self):
+        # Spec "강도 대역" (2026-11-30): the draw rate is taken on the
+        # same-ability pairs (30 pairs, 240 of the 840 games).
+        roster = families.trial_league_roster()
+        levels = m3_league.player_levels(roster)
+        self.assertEqual(len(levels), 15)
+        self.assertEqual(sorted(set(levels.values())), [5, 10, 15])
+        jobs, _ = m3_league.schedule(roster, 4, self.openings(420), 2026)
+        games = [
+            {"white_name": measure.player_name(j["white"]), "black_name": measure.player_name(j["black"]), "result": "1-0"}
+            for j in jobs
+        ]
+        equal = m3_league.equal_level_games(games, levels)
+        self.assertEqual(len(equal), 240)
+        pairs = {tuple(sorted((g["white_name"], g["black_name"]))) for g in equal}
+        self.assertEqual(len(pairs), 30)
+        for a, b in pairs:
+            self.assertEqual(levels[a], levels[b])
+            self.assertNotEqual(a.split("-")[0], b.split("-")[0])
+        # A player whose abilities differ has no level and is never counted.
+        odd = profiles.make_profile("odd", "alphabeta", 10, abilities={"calc": 12})
+        self.assertNotIn("odd", m3_league.player_levels([odd]))
+
+    def test_trial_league_draw_rate_verdict(self):
+        def games(draws, total):
+            return [{"result": "1/2-1/2" if i < draws else "0-1"} for i in range(total)]
+
+        draws, count, rate, low, high = m3_league.draw_rate(games(18, 240))
+        self.assertEqual((draws, count), (18, 240))
+        self.assertAlmostEqual(rate, 0.075)
+        self.assertLess(low, 0.05)  # the interval straddles 5% ...
+        self.assertTrue(m3_league.within(rate, m3_league.DRAW_RANGE))  # ... the measured value decides
+        self.assertFalse(m3_league.within(m3_league.draw_rate(games(11, 240))[2], m3_league.DRAW_RANGE))
+        self.assertTrue(m3_league.within(m3_league.draw_rate(games(12, 240))[2], m3_league.DRAW_RANGE))
+        self.assertTrue(m3_league.within(m3_league.draw_rate(games(96, 240))[2], m3_league.DRAW_RANGE))
+        self.assertFalse(m3_league.within(m3_league.draw_rate(games(97, 240))[2], m3_league.DRAW_RANGE))
+        self.assertEqual(m3_league.draw_rate([]), (0, 0, None, None, None))
+        self.assertFalse(m3_league.within(None, m3_league.DRAW_RANGE))
+        self.assertEqual(m3_league.DRAW_RANGE, (0.05, 0.40))
+        self.assertTrue(m3_league.within(1.0, m3_league.EVENT_RANGE))
+        self.assertFalse(m3_league.within(4.01, m3_league.EVENT_RANGE))
+
     def test_balance_conditions_and_loss_sets(self):
         class A:
             mult = None
@@ -478,6 +523,12 @@ class ScheduleTest(unittest.TestCase):
             m3_balance.parse_conditions(A())
         self.assertEqual(len(m3_style.loss_players("human", "single")), 8)
         self.assertEqual(len(m3_style.loss_players("human", "both")), 14)
+        # Spec "성향 손실" (2026-11-30): the default set is the fourteen.
+        self.assertEqual(len(m3_style.loss_players("human", m3_style.DEFAULT_LOSS_SET)), 14)
+        both = dict(m3_style.loss_players("human", "both"))
+        for axis in profiles.PERSONALITY:
+            self.assertEqual(both[f"{axis}+2"], {axis: 200})
+            self.assertEqual(both[f"{axis}-2"], {axis: -200})
         labels = [label for label, _ in m3_style.loss_players("human", "both")]
         self.assertEqual(len(labels), len(set(labels)))
 
@@ -510,7 +561,8 @@ class ToolRunTest(common.TempDirTestCase):
             "m3_league.py", "--families", "alphabeta,baseline", "--levels", "10", "--rounds", "2",
             "--db", league_db, *self.TOY,
         )
-        self.assertIn("무승부율", text)
+        self.assertIn("능력치가 같은 쌍의 무승부율", text)
+        self.assertIn("전체 판의 무승부율", text)
         self.assertIn("가문별 성적", text)
         text = self.tool(
             "m3_balance.py", "--families", "alphabeta,baseline", "--conditions", "1", "--games", "2",
@@ -532,6 +584,7 @@ class ToolRunTest(common.TempDirTestCase):
             "--db", self.path("loss.sqlite"), *self.TOY,
         )
         self.assertIn("all+2", text)
+        self.assertIn("(14명)", text)  # the spec's fourteen by default
         text = self.tool(
             "m3_distinct.py", "--build", "--run", "--source", league_db, "--positions", "6", "--per-game", "2",
             "--families", "alphabeta,baseline", "--allow-no-searchmoves",
@@ -711,3 +764,139 @@ class VerificationFixesTest(common.TempDirTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScreenToolTest(common.TempDirTestCase):
+    """tools/m3_screen.py: variants, jobs and the paired comparison."""
+
+    def test_variants(self):
+        self.assertEqual(m3_screen.parse_variants(None), [("base", "default")])
+        self.assertEqual(
+            m3_screen.parse_variants(["base=", "mix=mcts.mix=300  mcts.cpuct=2000000"]),
+            [("base", "default"), ("mix", "mcts.mix=300 mcts.cpuct=2000000")],
+        )
+        for bad in (["noequals"], ["a b=mcts.mix=300"], ["x=", "x=mcts.mix=300"], ["=mcts.mix=300"]):
+            with self.assertRaises(ConfigError):
+                m3_screen.parse_variants(bad)
+
+    def test_jobs_share_openings_and_seeds_across_variants(self):
+        args = Args()
+        args.family = "mcts"
+        ctx = measure.Context(args, "screen", milestone="m3")
+        variants = [("base", "default"), ("mix", "mcts.mix=300")]
+        jobs = m3_screen.screen_jobs(ctx, "mcts", 4000, variants, 6, "/x/cec-engine", "on_demand")
+        self.assertEqual(len(jobs), 12)
+        by_variant = {}
+        for job in jobs:
+            by_variant.setdefault(job["meta"]["variant"], []).append(job)
+            self.assertEqual(job["referee_mode"], "on_demand")
+            self.assertEqual(job["base_budget"], 400)
+            player = job["white"] if job["meta"]["a"] == "w" else job["black"]
+            anchor = job["black"] if job["meta"]["a"] == "w" else job["white"]
+            self.assertEqual(player["budget_mult_permille"], 4000)
+            self.assertEqual(player["command"], ["/x/cec-engine"])
+            self.assertEqual(player["profile"]["family"], "mcts")
+            self.assertEqual(anchor["profile"]["family"], "alphabeta")
+            self.assertNotIn("command", anchor)
+            self.assertNotIn("budget_mult_permille", anchor)
+        base, mix = by_variant["base"], by_variant["mix"]
+        self.assertEqual([j["white"]["options"]["Tune"] for j in base if j["meta"]["a"] == "w"], ["default"] * 3)
+        self.assertEqual([j["black"]["options"]["Tune"] for j in mix if j["meta"]["a"] == "b"], ["mcts.mix=300"] * 3)
+        # Game k of every variant: same opening, colours and seed.
+        for a, b in zip(base, mix):
+            self.assertEqual((a["opening"], a["seed"], a["meta"]["a"]), (b["opening"], b["seed"], b["meta"]["a"]))
+        # Colour-swapped pairs on distinct openings.
+        fens = [j["opening"]["fen"] for j in base]
+        self.assertEqual(fens[0::2], fens[1::2])
+        self.assertEqual(len(set(fens[0::2])), 3)
+        self.assertEqual([j["meta"]["a"] for j in base], ["w", "b"] * 3)
+        with self.assertRaises(ConfigError):
+            m3_screen.screen_jobs(ctx, "mcts", 4000, variants, 2 * len(ctx.openings) + 2, "/x", "on_demand")
+
+    def test_paired_difference(self):
+        def rows(scores):
+            out = []
+            for pair, (first, second) in enumerate(scores):
+                for a, score in (("w", first), ("b", second)):
+                    white_won = score == 1.0 if a == "w" else score == 0.0
+                    result = "1/2-1/2" if score == 0.5 else ("1-0" if white_won else "0-1")
+                    out.append({"result": result, "meta": {"pair": pair, "a": a}})
+            return out
+
+        base = rows([(0, 0), (0, 0.5), (0, 0), (1, 0)])
+        better = rows([(1, 0), (0.5, 0.5), (0, 0), (1, 1)])
+        mean, low, high, n = m3_screen.paired_difference(better, base)
+        self.assertEqual(n, 4)
+        self.assertAlmostEqual(mean, (0.5 + 0.25 + 0 + 0.5) / 4)
+        self.assertLess(low, mean)
+        self.assertGreater(high, mean)
+        self.assertIsNone(m3_screen.paired_difference(rows([(1, 0)]), base))
+
+    @unittest.skipUnless(os.path.isfile(Config.load().engine_path), "engine binary not built")
+    def test_a_league_build_is_refused(self):
+        with self.assertRaises(ConfigError):
+            m3_screen.check_tuning_binary(Config.load().engine_path)
+
+
+
+class ConvertToolTest(common.TempDirTestCase):
+    """tools/m3_convert.py: positions, jobs and the tally."""
+
+    def test_positions_and_jobs(self):
+        kings = m3_convert.bare_king_positions()
+        self.assertEqual([k for k, _ in kings], ["KQK"] * 10 + ["KRK"] * 10)
+        self.assertTrue(all(fen.split()[1] == "w" for _, fen in kings))
+        won = m3_convert.load_set(m3_convert.DEFAULT_SET)
+        self.assertEqual(len(won), 40)
+        args = Args()
+        args.family = "mcts"
+        ctx = measure.Context(args, "convert", milestone="m3")
+        positions = kings[:2] + won[:2]
+        jobs = m3_convert.convert_jobs(ctx, "mcts", 4000, positions, None, ctx.base_budget)
+        self.assertEqual(len(jobs), 8, "the family and the alpha-beta control")
+        for job in jobs:
+            side = job["opening"]["fen"].split()[1]
+            attacker = job["white"] if side == "w" else job["black"]
+            defender = job["black"] if side == "w" else job["white"]
+            self.assertEqual(job["meta"]["a"], side)
+            self.assertEqual(attacker["profile"]["abilities"]["opening"], 1)
+            self.assertEqual(defender["profile"]["abilities"]["opening"], 1)
+            self.assertEqual(defender["profile"]["family"], "alphabeta")
+            if job["meta"]["match"].startswith("mcts-"):
+                self.assertEqual(attacker["budget_mult_permille"], 4000)
+            else:
+                self.assertEqual(attacker["profile"]["family"], "alphabeta")
+                self.assertNotIn("budget_mult_permille", attacker)
+
+    def test_tally(self):
+        rows = [
+            {"result": "1-0", "termination": "checkmate", "plies": 20, "meta": {"a": "w"}},
+            {"result": "0-1", "termination": "adjudication_resign", "plies": 30, "meta": {"a": "b"}},
+            {"result": "1/2-1/2", "termination": "draw_repetition", "plies": 50, "meta": {"a": "w"}},
+        ]
+        t = m3_convert.tally(rows)
+        self.assertEqual((t["games"], t["wins"], t["draws"], t["losses"]), (3, 2, 1, 0))
+        self.assertEqual(t["win_plies"], [20, 30])
+
+    def test_endgame_material(self):
+        try:
+            import chess
+        except ImportError:
+            self.skipTest("python-chess not installed (it is a development aid only)")
+        self.assertTrue(m3_convert.endgame_material(chess.Board("8/5k2/8/8/8/8/R4K2/8 w - - 0 1")))
+        self.assertTrue(m3_convert.endgame_material(chess.Board("8/5k2/8/2b5/8/8/RB3K2/8 w - - 0 1")))
+        self.assertFalse(m3_convert.endgame_material(chess.Board("8/5k2/8/8/8/8/RR3K2/8 w - - 0 1")))
+        self.assertFalse(m3_convert.endgame_material(chess.Board("8/5k2/8/8/8/8/QR3K2/8 w - - 0 1")))
+        self.assertFalse(m3_convert.endgame_material(chess.Board("8/5k2/8/8/8/8/P4K2/8 w - - 0 1")))
+
+
+class PairToolTest(common.TempDirTestCase):
+    """tools/m3_pair.py: merged profiles."""
+
+    def test_merged(self):
+        base = {"family": "mcts", "abilities": {"memory": 10, "vision": 10}}
+        self.assertEqual(
+            m3_pair.merged(base, {"abilities": {"memory": 1}, "talent": {"pack_level": 2}}),
+            {"family": "mcts", "abilities": {"memory": 1, "vision": 10}, "talent": {"pack_level": 2}},
+        )
+        self.assertEqual(base["abilities"]["memory"], 10, "the base is not changed")

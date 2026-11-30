@@ -1,7 +1,7 @@
 //! Unit tests of the knowledge family (docs/m3-families.md 6.9).
 
 use super::pack::KN_QS_CHECK_PLIES;
-use super::search::{OrderNodes, KN_CACHE_MAX_ENTRIES};
+use super::search::{OrderNodes, KN_CACHE_MAX_ENTRIES, KN_ORDER_MIN_DEPTH, KN_ORDER_STAGES, KN_ORDER_STAGES_DEEP};
 use super::*;
 use crate::family::alphabeta::search::{Searcher, INFINITY};
 use crate::family::common::budget::Budget;
@@ -66,8 +66,12 @@ fn pos(fen: &str) -> Position {
 #[test]
 fn pack_levels_switch_the_features_in_order() {
     let c: Vec<KnowledgeConfig> = (0..=3u8).map(KnowledgeConfig::for_level).collect();
-    assert_eq!((c[0].order_min_depth, c[0].order_pv_min_depth), (2, 2));
+    assert_eq!((c[0].order_min_depth, c[0].order_pv_min_depth), (1, 1));
+    assert_eq!((c[1].order_min_depth, c[1].order_pv_min_depth), (1, 1));
     assert_eq!((c[2].order_min_depth, c[2].order_pv_min_depth), (3, 3));
+    // Levels 0 and 1 drop the capture stage beyond depth 1; the pack's
+    // levels 2 and 3 keep the three stages everywhere.
+    assert_eq!(c.iter().map(|c| (c.stages, c.stages_deep)).collect::<Vec<_>>(), [(3, 1), (3, 1), (3, 3), (3, 3)]);
     assert_eq!((c[3].order_min_depth, c[3].order_pv_min_depth), (4, 2));
     assert_eq!(c.iter().map(|c| c.qs_check_plies).collect::<Vec<_>>(), KN_QS_CHECK_PLIES.to_vec());
     assert_eq!(c[0].qs_check_plies, 0, "pack 0 uses the alpha-beta quiescence search");
@@ -166,15 +170,14 @@ fn evalnodes_count_the_ordering_and_are_part_of_the_nodes() {
     for fen in [MIDDLEGAME, KIWIPETE] {
         let position = pos(fen);
         let legal = position.legal_moves().len() as u64;
-        // Depth 1 and 2 order no position below the root (their depth is
-        // at most 1): only the root moves are entered.
-        for depth in [1u32, 2] {
-            k.new_game();
-            let r = run(&mut k, &p, &position, &Limits::depth(depth));
-            assert_eq!(evalnodes(&r), legal, "{fen} depth {depth}");
-        }
+        // Depth 1 orders no position below the root (the root's children
+        // have depth 0): only the root moves are entered.
         k.new_game();
-        let r = run(&mut k, &p, &position, &Limits::depth(3));
+        let r = run(&mut k, &p, &position, &Limits::depth(1));
+        assert_eq!(evalnodes(&r), legal, "{fen} depth 1");
+        // From depth 2 on the positions of depth 1 are ordered as well.
+        k.new_game();
+        let r = run(&mut k, &p, &position, &Limits::depth(2));
         assert!(evalnodes(&r) > legal);
         for n in [5000u64, 20_000] {
             k.new_game();
@@ -239,44 +242,63 @@ fn stage_three_runs_only_when_nothing_cut_before() {
     let good_captures =
         list.iter().filter(|m| m.is_capture() && crate::eval::see(&position, **m) >= 0).count() as u64;
     let quiet = position.parse_uci_move("a2a3").unwrap();
+    assert_eq!((KN_ORDER_MIN_DEPTH, KN_ORDER_STAGES, KN_ORDER_STAGES_DEEP), (1, 3, 1));
     with_searcher(MIDDLEGAME, |s| {
-        // A table move without a usable bound: it is searched first and
-        // cuts a window everything beats, so nothing is evaluated.
+        // Depth 1 (three stages). A table move without a usable bound: it
+        // is searched first and cuts a window everything beats, so
+        // nothing is evaluated.
         s.tt.store(s.pos.key(), quiet, score_to_tt(0, 0), 0, Bound::Lower);
         let before = (s.tree.stats.evalnodes, s.nodes());
-        let v = s.knowledge_negamax(2, 0, -INFINITY, -20_000, false, true, crate::types::NO_SQUARE, true);
+        let v = s.knowledge_negamax(1, 0, -INFINITY, -20_000, false, true, crate::types::NO_SQUARE, true);
         assert!(v > -20_000);
         assert_eq!(s.tree.stats.evalnodes, before.0, "a cut by the table move costs no evaluation");
         assert!(s.nodes() > before.1);
         // A window nothing reaches: every move but the table move and the
-        // good captures is entered exactly once for the ordering.
+        // good captures is entered exactly once for the ordering (the
+        // children have depth 0 and order nothing).
         let before = s.tree.stats.evalnodes;
         s.tt.store(s.pos.key(), quiet, score_to_tt(0, 0), 0, Bound::Lower);
-        let v = s.knowledge_negamax(2, 0, 20_000, 20_001, false, true, crate::types::NO_SQUARE, false);
+        let v = s.knowledge_negamax(1, 0, 20_000, 20_001, false, true, crate::types::NO_SQUARE, false);
         assert!(v < 20_000);
         assert_eq!(s.tree.stats.evalnodes - before, list.len() as u64 - 1 - good_captures);
-        // Depth 1 never evaluates for ordering.
+        // Depth 2 (one stage): every move is evaluated before the table
+        // move is searched, even when the table move cuts.
         let before = s.tree.stats.evalnodes;
-        s.knowledge_negamax(1, 0, 20_000, 20_001, false, true, crate::types::NO_SQUARE, false);
+        s.tt.store(s.pos.key(), quiet, score_to_tt(0, 0), 0, Bound::Lower);
+        let v = s.knowledge_negamax(2, 0, -INFINITY, -20_000, false, true, crate::types::NO_SQUARE, true);
+        assert!(v > -20_000);
+        assert!(s.tree.stats.evalnodes - before >= list.len() as u64);
+        // Depth 0 is the quiescence search: no ordering.
+        let before = s.tree.stats.evalnodes;
+        s.knowledge_negamax(0, 0, 20_000, 20_001, false, true, crate::types::NO_SQUARE, false);
         assert_eq!(s.tree.stats.evalnodes, before);
     });
 }
 
 #[test]
 fn a_shallower_search_than_alpha_beta_that_deepens_with_the_budget() {
-    let depth_of = |family: &str, fen: &str, nodes: u64| {
+    let search = |family: &str, fen: &str, nodes: u64| {
         let mut fam = crate::family::create(family).unwrap();
         let p = profile(family, r#""abilities": {"opening": 1}"#);
-        run_with(fam.as_mut(), &p, &pos(fen), &Limits::nodes(nodes), &options()).depth
+        run_with(fam.as_mut(), &p, &pos(fen), &Limits::nodes(nodes), &options())
     };
-    let (mut kn, mut ab, mut kn4) = (0, 0, 0);
+    let (mut kn, mut ab, mut kn4, mut evaluated) = (0, 0, 0, 0);
     for fen in MIDDLEGAMES {
-        kn += depth_of(NAME, fen, 20_000);
-        ab += depth_of("alphabeta", fen, 20_000);
-        kn4 += depth_of(NAME, fen, 80_000);
+        let r = search(NAME, fen, 20_000);
+        kn += r.depth;
+        evaluated += evalnodes(&r);
+        ab += search("alphabeta", fen, 20_000).depth;
+        kn4 += search(NAME, fen, 80_000).depth;
     }
-    println!("completed depth over ten middlegames at 20,000 nodes: knowledge {kn}, alpha-beta {ab}; knowledge at 80,000: {kn4}");
-    assert!(kn <= ab, "knowledge {kn} > alpha-beta {ab}");
+    println!(
+        "completed depth over ten middlegames at 20,000 nodes: knowledge {kn}, alpha-beta {ab}; knowledge at 80,000: {kn4}; \
+         evaluation share {evaluated} of 200,000"
+    );
+    // Decision 6 (b): most of the budget goes into the evaluation and the
+    // search is clearly shallower (the screening measured about one ply on
+    // 150 game positions; these ten are a smaller sample).
+    assert!(kn + 4 <= ab, "knowledge {kn}, alpha-beta {ab}");
+    assert!(evaluated * 5 >= 200_000 * 2, "evaluation share {evaluated} of 200,000");
     assert!(kn4 >= kn + 10, "four times the budget: {kn} -> {kn4}");
 }
 

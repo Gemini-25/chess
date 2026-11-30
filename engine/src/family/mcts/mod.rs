@@ -1,8 +1,10 @@
 //! The "mcts" family (MCTS, 직관파): Monte Carlo tree search with integers
 //! only (docs/m3-families.md, section 7).
 //!
-//! PUCT selection with progressive widening (`select`), leaves valued by
-//! the alpha-beta quiescence search and the player's evaluation (`leaf`),
+//! PUCT selection with progressive widening (`select`), priors from the
+//! move's exchange, threat and escape terms (`prior`), leaves valued by
+//! the alpha-beta quiescence search in a window around the parent's value
+//! and the player's evaluation (`leaf`),
 //! values on the win-probability-like Q scale (`common::scale`), and a
 //! backup that mixes the average of a position's samples with the best
 //! value of its visited children at a fixed family ratio
@@ -10,7 +12,8 @@
 //! proven won or lost when the tree reaches a mate (`search`). The tree is
 //! built anew for every move (`MCTS_TREE_REUSE` keeps the subtree of the
 //! reply, off by default) and lives within a memory limit counted in
-//! entries (`tree`).
+//! entries (`tree`). The reported score goes through a fixed table on the
+//! referee's scale (`report`).
 //!
 //! | ability    | lever                                                         |
 //! |------------|---------------------------------------------------------------|
@@ -44,6 +47,7 @@
 pub mod leaf;
 pub mod pack;
 pub mod prior;
+pub mod report;
 pub mod search;
 pub mod select;
 pub mod tree;
@@ -71,7 +75,8 @@ use tree::{State, Tree, MCTS_TREE_HASH_MULT, MCTS_TREE_NODES_PER_ENTRY};
 pub const NAME: &str = "mcts";
 
 /// How the nodes of moving the board through the tree are counted
-/// (docs 7.10; the user decides before the exchange-rate measurement).
+/// (docs 7.10). The user chose (A) `Rewalk` (2026-11-30, decision 3; the
+/// spec's node sentence); `LeafOnly` stays a knob of screening builds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CountRule {
     /// (A) Every move made from the common ancestor down to the end
@@ -97,6 +102,36 @@ pub const MCTS_C_PUCT: i64 = 1_000_000;
 /// Unvisited children count this much below their parent (about 52 cp
 /// near 0).
 pub const MCTS_FPU_REDUCTION: i64 = 120_000;
+/// Redesign levers (reports/m3-decisions.md 4; the screening of
+/// 2026-11-30 adopted P and W, docs 7.19). `MCTS_LEAF_WINDOW_CP` (W):
+/// half-width of the window of a leaf's search around its parent's value,
+/// 0 for the full window.
+pub const MCTS_LEAF_WINDOW_CP: i32 = 100;
+/// (P) The prior rule: 0 the rank of `raw_prior`; 1 quiet moves also get
+/// the human family's threat, escape and exchange terms (`prior`).
+pub const MCTS_PRIOR_RULE: u8 = 1;
+/// (C) The leaf's quiescence search skips captures that lose material by
+/// SEE (outside check).
+pub const MCTS_LEAF_SEE: bool = false;
+/// (R1) Depth of the alpha-beta search that values a new leaf (0: the
+/// quiescence search alone).
+pub const MCTS_LEAF_DEPTH: i32 = 0;
+/// Width of the progressive widening in permille of the vision's width.
+pub const MCTS_WIDEN_PERMILLE: u64 = 1000;
+/// Decision 8: players who know endgame rule 4 add the bare-king term to
+/// the priors of quiet moves (adopted 2026-11-30, docs 7.19).
+pub const MCTS_PRIOR_BARE_KING: bool = true;
+/// (P) The first this many children of a new position (by raw prior)
+/// are entered and valued by a quiescence search; they are ranked by that
+/// value ahead of the others (0: off). With `MCTS_EXPAND_EVAL` the values
+/// are also their initial values.
+pub const MCTS_QPRIOR_CHILDREN: u32 = 0;
+/// (R1) A new leaf is valued by a one-ply search of its own: every legal
+/// move, best by raw prior first, then the leaf's quiescence search
+/// (lever C applies); takes precedence over `MCTS_LEAF_DEPTH`.
+pub const MCTS_LEAF_PLY: bool = false;
+/// Decision 5 (a): the reported score goes through `report::report_cp`.
+pub const MCTS_REPORT_TABLE: bool = true;
 
 /// The knobs of one family object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +142,15 @@ pub struct MctsConfig {
     pub mix_avg_permille: i64,
     pub c_puct: i64,
     pub fpu_reduction: i64,
+    pub leaf_window: i32,
+    pub prior_rule: u8,
+    pub leaf_see: bool,
+    pub leaf_depth: i32,
+    pub widen_permille: u64,
+    pub prior_bare_king: bool,
+    pub report_table: bool,
+    pub qprior: u32,
+    pub leaf_ply: bool,
     /// The leaf cache is used (tests switch it off).
     pub use_cache: bool,
     /// Tests: check after every board move that the board is where the
@@ -123,67 +167,54 @@ impl MctsConfig {
         mix_avg_permille: MCTS_MIX_AVG_PERMILLE,
         c_puct: MCTS_C_PUCT,
         fpu_reduction: MCTS_FPU_REDUCTION,
+        leaf_window: MCTS_LEAF_WINDOW_CP,
+        prior_rule: MCTS_PRIOR_RULE,
+        leaf_see: MCTS_LEAF_SEE,
+        leaf_depth: MCTS_LEAF_DEPTH,
+        widen_permille: MCTS_WIDEN_PERMILLE,
+        prior_bare_king: MCTS_PRIOR_BARE_KING,
+        report_table: MCTS_REPORT_TABLE,
+        qprior: MCTS_QPRIOR_CHILDREN,
+        leaf_ply: MCTS_LEAF_PLY,
         use_cache: true,
         check_board: false,
     };
 
     /// The configuration a new family object starts with: `LEAGUE`, or in
-    /// tuning builds what `tuning::set` made of it.
+    /// tuning builds `LEAGUE` with the knobs of `crate::tuning`.
     pub fn current() -> MctsConfig {
         #[cfg(feature = "tuning")]
         {
-            tuning::get()
+            use crate::tuning::{value, Knob};
+            let l = MctsConfig::LEAGUE;
+            let flag = |knob: Knob, league: bool| value(knob, league as i64) != 0;
+            MctsConfig {
+                count_rule: if value(Knob::McCount, l.count_rule as i64) == CountRule::LeafOnly as i64 {
+                    CountRule::LeafOnly
+                } else {
+                    CountRule::Rewalk
+                },
+                tree_reuse: flag(Knob::McReuse, l.tree_reuse),
+                expand_eval: flag(Knob::McExpand, l.expand_eval),
+                mix_avg_permille: value(Knob::McMix, l.mix_avg_permille),
+                c_puct: value(Knob::McCpuct, l.c_puct),
+                fpu_reduction: value(Knob::McFpu, l.fpu_reduction),
+                leaf_window: value(Knob::McLeafWin, l.leaf_window as i64) as i32,
+                prior_rule: value(Knob::McPrior, l.prior_rule as i64) as u8,
+                leaf_see: flag(Knob::McLeafSee, l.leaf_see),
+                leaf_depth: value(Knob::McLeafDepth, l.leaf_depth as i64) as i32,
+                widen_permille: value(Knob::McWiden, l.widen_permille as i64) as u64,
+                prior_bare_king: flag(Knob::McBareKing, l.prior_bare_king),
+                report_table: flag(Knob::McReport, l.report_table),
+                qprior: value(Knob::McQPrior, l.qprior as i64) as u32,
+                leaf_ply: flag(Knob::McLeafPly, l.leaf_ply),
+                ..l
+            }
         }
         #[cfg(not(feature = "tuning"))]
         {
             MctsConfig::LEAGUE
         }
-    }
-}
-
-/// Development hook (cargo feature `tuning`, never part of a league
-/// build): changes the knobs of every MCTS family object created later in
-/// the process, so that `examples/abmatch` can measure them.
-#[cfg(feature = "tuning")]
-pub mod tuning {
-    use super::{CountRule, MctsConfig, MCTS_MIX_AVG_MIN_PERMILLE};
-    use std::sync::Mutex;
-
-    static CONFIG: Mutex<MctsConfig> = Mutex::new(MctsConfig::LEAGUE);
-
-    pub fn get() -> MctsConfig {
-        *CONFIG.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// `key=value`: `count=rewalk|leafonly`, `reuse=0|1`, `expand=0|1`,
-    /// `mix=<permille, 300..=1000>`, `cpuct=<n>`, `fpu=<n>`.
-    pub fn set(spec: &str) -> Result<(), String> {
-        let (key, value) = spec.split_once('=').ok_or("an MCTS knob is key=value")?;
-        let mut c = get();
-        let number = || value.parse::<i64>().map_err(|_| format!("bad value in {spec}"));
-        match key {
-            "count" => {
-                c.count_rule = match value {
-                    "rewalk" | "a" | "A" => CountRule::Rewalk,
-                    "leafonly" | "b" | "B" => CountRule::LeafOnly,
-                    _ => return Err(format!("bad count rule in {spec}")),
-                }
-            }
-            "reuse" => c.tree_reuse = number()? != 0,
-            "expand" => c.expand_eval = number()? != 0,
-            "mix" => {
-                let m = number()?;
-                if !(MCTS_MIX_AVG_MIN_PERMILLE..=1000).contains(&m) {
-                    return Err(format!("mix must be within {MCTS_MIX_AVG_MIN_PERMILLE}..=1000"));
-                }
-                c.mix_avg_permille = m;
-            }
-            "cpuct" => c.c_puct = number()?.max(0),
-            "fpu" => c.fpu_reduction = number()?,
-            _ => return Err(format!("unknown MCTS knob {key}")),
-        }
-        *CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = c;
-        Ok(())
     }
 }
 
@@ -323,7 +354,9 @@ impl FamilyCore for MctsCore {
         self.tables.age();
         let entries = ctx.setup.tt_entries;
         self.cache.fit(entries, ctx.options.hash_mb);
-        let node_cap = MCTS_TREE_NODES_PER_ENTRY.saturating_mul(entries);
+        let per_entry =
+            crate::tuning::value(crate::tuning::Knob::McTreeMult, MCTS_TREE_NODES_PER_ENTRY as i64) as usize;
+        let node_cap = per_entry.saturating_mul(entries);
         let byte_cap = MCTS_TREE_HASH_MULT * ctx.options.hash_mb.max(1) as u64 * (1 << 20);
         let keep = if self.cfg.tree_reuse && ctx.limits.searchmoves.is_none() { self.kept_root(pos) } else { None };
         self.tree.set_limits(node_cap, byte_cap, self.cfg.expand_eval);
@@ -356,7 +389,7 @@ impl FamilyCore for MctsCore {
             &mut self.tree,
             &mut self.cache,
             self.cfg,
-            Widening::for_vision(e.vision),
+            Widening::for_vision(e.vision).scaled(self.cfg.widen_permille),
             ctx.setup.pack_level,
             ctx.budget,
             playout_cap(ctx.limits.max_depth),
