@@ -6,7 +6,7 @@
 // temporary database, and stops it at the end.
 //
 //   node tools/m5_browser_checks.js [--check all|latency|screens|spoilers|director|restart|challenge]
-//                                   [--out DIR] [--budget 1000] [--moves 40]
+//                                   [--out DIR] [--budget 1000] [--moves 40] [--promotion-games 6]
 //
 // latency   a move is drawn on the live screen within 1 s of its due time
 //           (desktop, Pixel 7 and iPhone 13 with the CPU 4x slower, a 150 ms
@@ -15,7 +15,9 @@
 // screens   every screen on desktop, iPhone 13 and Pixel 7 (light and dark):
 //           no horizontal scrolling, no console error, no text under 14 px,
 //           no tap target under 44 px on the phones; screenshots
-//           (deviceScaleFactor 2) into --out
+//           (deviceScaleFactor 2) into --out; and screens switched every
+//           0.25 s while every REST answer is held back 1.2 s leave no
+//           console error and no stray redirect
 // spoilers  with the broadcast paused at several points: every REST route,
 //           every WebSocket channel, the poll ring and the DOM of every
 //           screen show nothing past the true broadcast position (read from
@@ -28,9 +30,23 @@
 //           down for 7 s: an open live screen (WebSocket) and an open
 //           multi-board screen (polling) follow the restarted server without
 //           a reload (the WebSocket page is back on WebSocket)
-// challenge a challenge played to its end by clicking the board on the
-//           desktop, by tapping on Pixel 7 and iPhone 13; another screen sees
-//           "다른 화면에서 도전 중"; the PGN button at the end
+// challenge a challenge played to its end on the desktop (mouse), Pixel 7
+//           and iPhone 13 (touch), its moves made in turn by tap-tap and by
+//           dragging the piece; on each: one illegal drop and one drop off
+//           the board (the piece goes back, nothing is sent), a drag held
+//           1.5 s across polls (the piece stays lifted), the target
+//           squares while dragging, a promotion by drag when the game reaches
+//           one, the board above the fold, squares of 44 px on the phones,
+//           and on the phones no page scroll during a touch drag (with a
+//           drag beside the board as the control that does scroll); a
+//           promotion by drag and by tap-tap on a stubbed position (the page
+//           computes no rules, so a made-up server answer is enough), with
+//           a refused move (the reason shows on the board) and presses
+//           right after a move while the next answer is held back (nothing
+//           more is sent); another
+//           screen sees "다른 화면에서 도전 중", cannot move, and scrolls;
+//           the PGN button at the end. Screenshots of a drag in progress
+//           (deviceScaleFactor 2) into --out
 //
 // Exit code 0 when every selected check passes. Needs the engine binary
 // (engine/target/release/cec-engine or CEC_ENGINE) and Python 3.11+.
@@ -57,10 +73,10 @@ const LEAGUE = path.join(REPO, "league");
 const PYTHON = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
 
 function args() {
-  const out = { check: "all", out: path.join(REPO, "data", "m5_browser"), budget: 1000, moves: 40 };
+  const out = { check: "all", out: path.join(REPO, "data", "m5_browser"), budget: 1000, moves: 40, promotionGames: 6 };
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i++) {
-    const key = argv[i].replace(/^--/, "");
+    const key = argv[i].replace(/^--/, "").replace(/-([a-z])/g, (m, c) => c.toUpperCase());
     if (key in out) out[key] = typeof out[key] === "number" ? Number(argv[++i]) : argv[++i];
   }
   return out;
@@ -335,6 +351,30 @@ async function checkScreens(browser) {
     }
     report("screens: desktop, iPhone 13 and Pixel 7 render every screen", problems.length === 0,
       problems.length ? problems.slice(0, 12) : `${shots.length} screenshots in ${OPTS.out}`);
+    // Leaving a screen before its answer comes (a busy PC, a slow phone):
+    // the late answer must not write into the next screen or move away
+    // from it. Every REST answer is held back 1.2 s; the screens change
+    // every 0.25 s.
+    const racer = await newPage(browser, "desktop", { scale: 1 });
+    await racer.route((url) => /^\/api\/(state|connect|games|game|player|players|challenge)$/.test(url.pathname),
+      async (route) => { await sleep(1200); try { await route.continue(); } catch (e) { /* the page moved on */ } });
+    const gid0 = (await api(server, "/api/games")).body.games[0].gid;
+    const key0 = (await api(server, "/api/players")).body.players[0].key;
+    const order = ["control", "connect", "replay", `replay/${gid0}`, "player", `player/${encodeURIComponent(key0)}`,
+      "challenge", "live", "multi", "standings", "control", "connect"];
+    await racer.goto(`${server.base}/#/live`);
+    await racer.waitForTimeout(500);
+    for (const hash of order) {
+      await racer.evaluate((h) => { location.hash = `#/${h}`; }, hash);
+      await racer.waitForTimeout(250);
+    }
+    await racer.waitForTimeout(3000);
+    const landed = await racer.evaluate(() => ({ hash: location.hash, screen: window.__cecState.screen,
+      connect: Boolean(document.querySelector("[data-testid=connect-screen]")) }));
+    const raceOk = racer.errors.length === 0 && landed.hash === "#/connect" && landed.screen === "connect" && landed.connect;
+    report("screens: switching screens before slow answers come (no console error, no stray redirect)", raceOk,
+      { switches: order.length, landed, errors: racer.errors.slice(0, 3) });
+    await racer.context().close();
   } finally {
     await stopServer(server);
   }
@@ -613,7 +653,7 @@ async function checkRestart(browser) {
     }, 240000, 500);
     const view = (page) => page.evaluate(() => ({
       transport: window.__cecState.transport, clock: window.__cecState.clock, round: window.__cecState.roundIndex,
-      boards: document.querySelectorAll(".cell svg").length,
+      boards: document.querySelectorAll(".cell svg").length, gid: window.__cecState.gid || null,
       moves: document.querySelectorAll("[data-testid=moves] [data-ply]").length,
     }));
     // 1: killed, started again at once
@@ -636,11 +676,17 @@ async function checkRestart(browser) {
       state = { t: [t.clock, t.round], ws: a, pollMulti: b, pollLive: c };
       return a.transport === "ws" && [a, b, c].every((v) => v.clock === t.clock && v.round === t.round) && b.boards > 0;
     }, 40000, 1000);
-    const before = { ws: (await view(wsPage)).moves, poll: (await view(pollLive)).moves };
+    const pick = (v) => ({ gid: v.gid, moves: v.moves });
+    const before = { ws: pick(await view(wsPage)), poll: pick(await view(pollLive)) };
     await sleep(10000);
-    const after = { ws: (await view(wsPage)).moves, poll: (await view(pollLive)).moves };
+    const after = { ws: pick(await view(wsPage)), poll: pick(await view(pollLive)) };
     const t = await truth(server);
-    const moving = t.round_phase !== "live" || (after.ws > before.ws || after.poll > before.poll);
+    // Moving on: more moves of the same game, or the director's next game
+    // (a game can end inside the 10 s, and the screen then follows another
+    // one: its move count is not comparable with the first game's).
+    const onAir = (gid) => Boolean(gid && t.positions[gid] && ["pregame", "live", "postgame"].includes(t.positions[gid].phase));
+    const moved = (b, a) => (a.gid === b.gid && a.moves > b.moves) || (a.gid !== b.gid && onAir(a.gid));
+    const moving = t.round_phase !== "live" || moved(before.ws, after.ws) || moved(before.poll, after.poll);
     report("restart: open screens follow a restarted server (WebSocket again, polling with fresh sequences)",
       Boolean(ok) && moving, { state, before, after, phase: t.round_phase });
     for (const page of [wsPage, pollPage, pollLive]) await page.context().close();
@@ -651,78 +697,502 @@ async function checkRestart(browser) {
 
 // -- challenge --------------------------------------------------------------------------------------
 
-async function playChallenge(page, deviceName, colour) {
+const lerp = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
+
+async function cdpOf(page) {
+  if (!page.cdpSession) page.cdpSession = await page.context().newCDPSession(page);
+  return page.cdpSession;
+}
+
+// A pointer path through `points` (CSS pixels of the viewport): the mouse
+// with its button down on the desktop, one finger on the phones. `mid` runs
+// while the pointer is down, `midAt` of the way along, after two frames
+// (Chromium hands pointer moves to the page once a frame).
+async function dragPath(page, phone, points, { mid = null, midAt = 0.5, steps = 8 } = {}) {
+  const path = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    for (let k = 1; k <= steps; k++) path.push(lerp(points[i - 1], points[i], k / steps));
+  }
+  const half = Math.max(1, Math.round((path.length - 1) * midAt));
+  const settle = async () => {
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await mid();
+  };
+  if (!phone) {
+    await page.mouse.move(...path[0]);
+    await page.mouse.down();
+    for (let i = 1; i < path.length; i++) {
+      await page.mouse.move(...path[i]);
+      if (mid && i === half) await settle();
+    }
+    await page.mouse.up();
+    return;
+  }
+  const cdp = await cdpOf(page);
+  const touch = (type, p) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: p ? [{ x: p[0], y: p[1] }] : [] });
+  await touch("touchStart", path[0]);
+  for (let i = 1; i < path.length; i++) {
+    await touch("touchMove", path[i]);
+    if (mid && i === half) await settle();
+  }
+  await touch("touchEnd", null);
+}
+
+async function boardGeometry(page, flipped) {
+  const box = await page.$eval("[data-testid=challenge-screen] svg.board", (el) => {
+    const r = el.getBoundingClientRect();
+    return [r.left, r.top, r.width, r.height];
+  });
+  const at = (sq) => {
+    const f = "abcdefgh".indexOf(sq[0]);
+    const r = Number(sq[1]);
+    const col = flipped ? 7 - f : f;
+    const row = flipped ? r - 1 : 8 - r;
+    return [box[0] + ((70 + col * 100) / 840) * box[2], box[1] + ((70 + row * 100) / 840) * box[3]];
+  };
+  return { box, at, square: (box[2] * 100) / 840 };
+}
+
+function piecesOf(fen) {
+  const out = {};
+  const ranks = fen.split(" ")[0].split("/");
+  for (let r = 0; r < 8; r++) {
+    let f = 0;
+    for (const ch of ranks[r] || "") {
+      if (/\d/.test(ch)) f += Number(ch);
+      else { out["abcdefgh"[f] + (8 - r)] = ch; f += 1; }
+    }
+  }
+  return out;
+}
+
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+
+// The move of the test player: a promotion when there is one, else half the
+// time a move of its most advanced pawn (to reach a promotion now and then),
+// else any legal move. All from the legal list the server sent.
+function chooseMove(s, pawnBias = 0.5) {
+  const promotions = s.legal.filter((m) => m.length === 5);
+  if (promotions.length) return pick(promotions);
+  const pieces = piecesOf(s.fen);
+  const pawn = s.user_color === "w" ? "P" : "p";
+  const advance = (m) => (s.user_color === "w" ? Number(m[1]) : 9 - Number(m[1]));
+  const pawnMoves = s.legal.filter((m) => pieces[m.slice(0, 2)] === pawn);
+  if (pawnMoves.length && Math.random() < pawnBias) {
+    const best = Math.max(...pawnMoves.map(advance));
+    return pick(pawnMoves.filter((m) => advance(m) === best));
+  }
+  return pick(s.legal);
+}
+
+async function boardUi(page, square) {
+  return page.evaluate((sq) => {
+    const scr = document.querySelector("[data-testid=challenge-screen]");
+    const el = sq ? scr.querySelector(`svg.board use[data-sq="${sq}"]`) : null;
+    return { ui: window.__cecState.challengeUi || {}, plies: (window.__cecState.challenge || {}).plies,
+      piece: el ? el.getAttribute("href") : null, resting: Boolean(el) && !el.getAttribute("transform") && !el.classList.contains("dragging"),
+      lifted: scr.querySelectorAll("svg.board use.dragging").length, targets: scr.querySelectorAll("svg.board .target").length,
+      hover: scr.querySelectorAll("svg.board .hover[visibility=visible]").length,
+      note: (scr.querySelector("[data-testid=ch-note]") || {}).textContent || "", scrollY: window.scrollY,
+      promo: !scr.querySelector("[data-testid=ch-promo]").hidden };
+  }, square);
+}
+
+// A drag held still for `holdMs` (longer than two polls of the challenge
+// screen): the piece must stay lifted under the pointer the whole time (a
+// poll with the same position must not redraw the board), then go back to
+// its square when released there (no move is sent).
+async function heldDrag(page, phone, geo, from, posts, holdMs = 1500) {
+  const polls = [];
+  const onRequest = (r) => { if (r.method() === "GET" && r.url().includes("/api/challenge?")) polls.push(Date.now()); };
+  page.on("request", onRequest);
+  const start = geo.at(from);
+  const centre = [geo.box[0] + geo.box[2] / 2, geo.box[1] + geo.box[3] / 2];
+  const away = [start[0] + Math.sign(centre[0] - start[0] || 1) * geo.square * 0.6,
+    start[1] + Math.sign(centre[1] - start[1] || 1) * geo.square * 0.6];
+  const there = [];
+  const back = [];
+  for (let k = 1; k <= 6; k++) { there.push(lerp(start, away, k / 6)); back.push(lerp(away, start, k / 6)); }
+  const before = posts.length;
+  let move;
+  let end;
+  if (!phone) {
+    move = (p) => page.mouse.move(...p);
+    await page.mouse.move(...start);
+    await page.mouse.down();
+    end = () => page.mouse.up();
+  } else {
+    const cdp = await cdpOf(page);
+    const touch = (type, p) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: p ? [{ x: p[0], y: p[1] }] : [] });
+    await touch("touchStart", start);
+    move = (p) => touch("touchMove", p);
+    end = () => touch("touchEnd", null);
+  }
+  for (const p of there) await move(p);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const samples = [];
+  const pollsBefore = polls.length;
+  const t0 = Date.now();
+  while (Date.now() - t0 < holdMs) {
+    const ui = await boardUi(page, null);
+    samples.push(ui.lifted === 1 && ui.ui.dragging ? 1 : 0);
+    await page.waitForTimeout(100);
+  }
+  const pollsDuring = polls.length - pollsBefore;
+  for (const p of back) await move(p);
+  await end();
+  page.off("request", onRequest);
+  await page.waitForTimeout(400);
+  const ui = await boardUi(page, from);
+  const out = { from, samples: samples.join(""), pollsDuring, sent: posts.length - before, back: ui.resting, note: ui.note };
+  out.ok = samples.length >= 10 && samples.every((v) => v === 1) && pollsDuring >= 1 && out.sent === 0 && out.back &&
+    !ui.note && ui.lifted === 0;
+  return out;
+}
+
+async function playChallenge(page, deviceName, colour, { pawnBias = 0.5, probes = true } = {}) {
+  const phone = deviceName !== "desktop";
+  const tag = deviceName.replace(/ /g, "");
+  const posts = [];
+  page.on("request", (r) => { if (r.method() === "POST" && r.url().includes("/api/challenge/move")) posts.push(r.postData()); });
   await page.goto(`${page.base}/#/challenge`);
   await page.waitForSelector("[data-testid=ch-start]:not([disabled])", { timeout: 20000 });
   await page.click(`[data-testid=ch-colour-${colour}]`);
   await page.click("[data-testid=ch-start]");
-  const tap = deviceName === "desktop" ? (x, y) => page.mouse.click(x, y) : (x, y) => page.touchscreen.tap(x, y);
-  let userMoves = 0;
+  const tap = phone ? (x, y) => page.touchscreen.tap(x, y) : (x, y) => page.mouse.click(x, y);
+  const out = { userMoves: 0, taps: 0, drags: 0, promotions: [], problems: [] };
   for (let i = 0; i < 400; i++) {
     const st = await (await page.waitForFunction(() => {
       const c = window.__cecState.challenge;
       return c && (c.outcome || (c.turn === "user" && c.legal > 0)) ? c : null;
     }, null, { timeout: 120000 })).jsonValue();
-    if (st.outcome) return { outcome: st.outcome, plies: st.plies, userMoves };
+    if (st.outcome) return Object.assign(out, { outcome: st.outcome, plies: st.plies, posts: posts.length });
     const token = await page.evaluate(() => sessionStorage.getItem("cec-challenge"));
     const s = await page.evaluate(async (t) => (await fetch(`/api/challenge?token=${t}`)).json(), token);
-    // A random legal move (the test is a weak player; the engine ends it).
-    const move = s.legal[Math.floor(Math.random() * s.legal.length)];
     await page.evaluate(() => window.scrollTo(0, 0));
-    const box = await page.$eval("[data-testid=challenge-screen] svg.board", (el) => {
-      const r = el.getBoundingClientRect();
-      return [r.left, r.top, r.width, r.height];
-    });
-    const at = (sq) => {
-      const f = "abcdefgh".indexOf(sq[0]);
-      const r = Number(sq[1]);
-      const col = s.user_color === "b" ? 7 - f : f;
-      const row = s.user_color === "b" ? r - 1 : 8 - r;
-      return [box[0] + ((70 + col * 100) / 840) * box[2], box[1] + ((70 + row * 100) / 840) * box[3]];
-    };
-    await tap(...at(move.slice(0, 2)));
-    await tap(...at(move.slice(2, 4)));
-    if (move.length === 5) await page.click(`#ch-promo button[data-move="${move}"]`);
-    userMoves += 1;
-    await page.waitForFunction((n) => {
-      const c = window.__cecState.challenge;
-      return c && (c.plies > n || c.outcome);
-    }, s.moves.length, { timeout: 120000 });
+    await page.waitForTimeout(150);
+    const geo = await boardGeometry(page, s.user_color === "b");
+    const { at } = geo;
+    const sq = geo.square;
+    if (probes && out.userMoves === 1 && !out.illegalDrop) {
+      // Once a game, on the user's turn: the layout, an illegal drop, a drop
+      // off the board and (phones) the scroll probe. None of them moves.
+      const fold = await page.evaluate(() => {
+        const b = document.querySelector("[data-testid=challenge-screen] svg.board").getBoundingClientRect();
+        return { bottom: Math.round(b.bottom), height: window.innerHeight,
+          touchAction: getComputedStyle(document.querySelector("[data-testid=challenge-screen] svg.board")).touchAction };
+      });
+      out.fold = fold;
+      out.squarePx = Math.round(sq * 10) / 10;
+      const lay = await layout(page, phone);
+      if (lay.scrollWidth > lay.innerWidth) out.problems.push(`page ${lay.scrollWidth}px wide in ${lay.innerWidth}px`);
+      if (lay.smallText.length) out.problems.push(`text under 14px ${lay.smallText.slice(0, 3).join(", ")}`);
+      if (lay.smallTargets.length) out.problems.push(`tap targets under 44px ${lay.smallTargets.slice(0, 3).join(", ")}`);
+      if (fold.bottom > fold.height) out.problems.push(`board ends at ${fold.bottom}px of ${fold.height}px`);
+      if (phone && sq < 44) out.problems.push(`squares of ${sq.toFixed(1)}px`);
+      if (fold.touchAction !== "none") out.problems.push(`touch-action ${fold.touchAction} on the user's turn`);
+      const from = pick([...new Set(s.legal.map((m) => m.slice(0, 2)))]);
+      const targets = new Set(s.legal.filter((m) => m.slice(0, 2) === from).map((m) => m.slice(2, 4)));
+      const squares = [];
+      for (const f of "abcdefgh") for (let r = 1; r <= 8; r++) squares.push(f + r);
+      const bad = pick(squares.filter((x) => x !== from && !targets.has(x)));
+      let before = posts.length;
+      await dragPath(page, phone, [at(from), at(bad)]);
+      await page.waitForTimeout(1000);
+      let ui = await boardUi(page, from);
+      out.illegalDrop = { from, to: bad, back: ui.resting, sent: posts.length - before, plies: ui.plies, note: ui.note,
+        ok: ui.resting && posts.length === before && ui.plies === s.moves.length && Boolean(ui.note) && ui.lifted === 0 };
+      if (phone) {
+        // The scroll probe: room below the page so it could scroll, then one
+        // finger drags the piece up the board and back to its square (no
+        // move); the control drags the same way beside the board.
+        await page.evaluate(() => {
+          const d = document.createElement("div");
+          d.id = "probe-room";
+          d.style.height = "2000px";
+          document.body.appendChild(d);
+          window.scrollTo(0, 0);
+        });
+        await page.waitForTimeout(200);
+        const start = at(from);
+        const up = [start[0], Math.max(geo.box[1] + sq * 0.6, start[1] - 3 * sq)];
+        let midScroll = null;
+        before = posts.length;
+        await dragPath(page, phone, [start, up, start], { mid: async () => { midScroll = (await boardUi(page, from)).scrollY; } });
+        await page.waitForTimeout(500);
+        ui = await boardUi(page, from);
+        const piece = { midScrollY: midScroll, endScrollY: ui.scrollY, sent: posts.length - before, back: ui.resting };
+        const side = await page.$eval("[data-testid=ch-status]", (el) => { const r = el.getBoundingClientRect(); return [r.left + 20, r.top + r.height / 2]; });
+        await dragPath(page, phone, [side, [side[0], side[1] - 3 * sq]]);
+        await page.waitForTimeout(800);
+        const control = (await boardUi(page, null)).scrollY;
+        await page.evaluate(() => { document.getElementById("probe-room").remove(); window.scrollTo(0, 0); });
+        await page.waitForTimeout(300);
+        out.scroll = { piece, controlScrollY: control,
+          ok: piece.midScrollY === 0 && piece.endScrollY === 0 && piece.sent === 0 && piece.back && control > 20 };
+      }
+      // Off the board: below it on the phones, beside it on the desktop.
+      const off = phone ? [at(from)[0], geo.box[1] + geo.box[3] + 30] : [geo.box[0] + geo.box[2] + 40, at(from)[1]];
+      before = posts.length;
+      await dragPath(page, phone, [at(from), off]);
+      await page.waitForTimeout(600);
+      ui = await boardUi(page, from);
+      out.offBoard = { from, back: ui.resting, sent: posts.length - before, selected: ui.ui.selected,
+        ok: ui.resting && posts.length === before && !ui.ui.selected && ui.lifted === 0 };
+      out.heldDrag = await heldDrag(page, phone, geo, from, posts);
+    }
+    const move = chooseMove(s, pawnBias);
+    const promotion = move.length === 5;
+    const byDrag = promotion || out.userMoves % 2 === 0;
+    if (byDrag) {
+      let mid = null;
+      const first = probes && out.drags === 0;
+      await dragPath(page, phone, [at(move.slice(0, 2)), at(move.slice(2, 4))], {
+        midAt: 0.75,
+        mid: async () => {
+          mid = await boardUi(page, null);
+          if (first) await page.screenshot({ path: path.join(OPTS.out, `challenge-drag-${tag}.png`) });
+        },
+      });
+      out.drags += 1;
+      if (first) {
+        out.midDrag = { dragging: mid.ui.dragging, over: mid.ui.over, targets: mid.targets, hover: mid.hover, lifted: mid.lifted,
+          ok: mid.ui.dragging && mid.targets > 0 && mid.lifted === 1 && mid.hover === 1 };
+      }
+    } else {
+      const ui = await boardUi(page, null);
+      if (ui.ui.selected !== move.slice(0, 2)) await tap(...at(move.slice(0, 2)));
+      await tap(...at(move.slice(2, 4)));
+      out.taps += 1;
+    }
+    if (promotion) {
+      await page.waitForSelector("[data-testid=ch-promo]:not([hidden])", { timeout: 5000 });
+      const ui = await boardUi(page, move.slice(2, 4));
+      await page.click(`#ch-promo button[data-move="${move}"]`);
+      out.promotions.push({ move, byDrag, picker: ui.promo, pawnOnTarget: /pc-p$/.test(ui.piece || "") });
+    }
+    out.userMoves += 1;
+    try {
+      await page.waitForFunction((n) => {
+        const c = window.__cecState.challenge;
+        return c && (c.plies > n || c.outcome);
+      }, s.moves.length, { timeout: 60000 });
+    } catch (e) {
+      const ui = await boardUi(page, move.slice(0, 2));
+      const page_ = await page.evaluate(() => window.__cecState.challenge);
+      throw new Error(`${deviceName}: move ${move} by ${byDrag ? "drag" : "tap"} not taken: ` +
+        JSON.stringify({ plies: s.moves.length, posts: posts.length, userMoves: out.userMoves, ui, page: page_ }));
+    }
   }
-  return { outcome: null, userMoves };
+  return Object.assign(out, { outcome: null });
+}
+
+// The promotion on a stubbed server answer: by drag (with the picker's
+// cancel first) and by tap-tap. Nothing reaches the server's challenge.
+async function promotionStub(browser, server, name, playerKey) {
+  const phone = name !== "desktop";
+  const page = await newPage(browser, name, { scale: 2 });
+  const base = { type: "challenge", available: true, active: true, id: 9999, owner: true, player: playerKey, user_color: "w",
+    fen: "8/4P3/8/8/8/8/8/4K2k w - - 0 1", moves: [], san: [], check: false, turn: "user",
+    legal: ["e7e8q", "e7e8r", "e7e8b", "e7e8n", "e1d1", "e1d2", "e1e2", "e1f1", "e1f2"],
+    result: null, termination: null, outcome: null, budget: { base: 1000, inc: 0 } };
+  let state = base;
+  let slow = false;    // hold every GET answer back 1 s (the double-move window)
+  let refuse = false;  // refuse the next move as the server does
+  const sent = [];
+  await page.route((url) => url.pathname === "/api/challenge", async (route) => {
+    const body = JSON.stringify(state);
+    if (slow) await new Promise((r) => setTimeout(r, 1000));
+    await route.fulfill({ contentType: "application/json", body }).catch(() => {});
+  });
+  await page.route((url) => url.pathname === "/api/challenge/move", (route) => {
+    const uci = JSON.parse(route.request().postData()).uci;
+    sent.push(uci);
+    if (refuse) {
+      refuse = false;
+      route.fulfill({ status: 400, contentType: "application/json",
+        body: JSON.stringify({ type: "error", code: "not_your_turn", text: "상대 차례입니다" }) });
+      return;
+    }
+    // (Only the promotions are expected; any other move is recorded and
+    // makes a plain new position, so a wrong send fails the check, not the script.)
+    const piece = uci.length === 5 ? uci[4].toUpperCase() : null;
+    state = Object.assign({}, base, { fen: piece ? `4${piece}3/8/8/8/8/8/8/4K2k b - - 0 1` : "8/4P3/8/8/8/8/8/3K3k b - - 1 1",
+      moves: [uci], san: [piece ? `e8=${piece}` : uci], turn: "engine", legal: [] });
+    route.fulfill({ contentType: "application/json", body: '{"type":"ok"}' });
+  });
+  const tap = phone ? (x, y) => page.touchscreen.tap(x, y) : (x, y) => page.mouse.click(x, y);
+  const out = { name };
+  try {
+    // By drag: cancel once, then the knight.
+    await page.goto(`${server.base}/#/challenge`);
+    await page.waitForFunction(() => window.__cecState.challenge && window.__cecState.challenge.legal > 0);
+    await page.waitForTimeout(300);
+    let geo = await boardGeometry(page, false);
+    await dragPath(page, phone, [geo.at("e7"), geo.at("e8")]);
+    await page.waitForSelector("[data-testid=ch-promo]:not([hidden])", { timeout: 5000 });
+    const picker = await page.evaluate(() => {
+      const box = document.querySelector("[data-testid=ch-promo]");
+      const buttons = [...box.querySelectorAll("button")].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height), Math.round(r.bottom)]; });
+      return { buttons, height: window.innerHeight };
+    });
+    const onTarget = await boardUi(page, "e8");
+    const lay = await layout(page, phone);
+    await page.click("[data-testid=ch-promo-cancel]");
+    await page.waitForTimeout(200);
+    const cancelled = await boardUi(page, "e7");
+    await dragPath(page, phone, [geo.at("e7"), geo.at("e8")]);
+    await page.waitForSelector("[data-testid=ch-promo]:not([hidden])", { timeout: 5000 });
+    await page.screenshot({ path: path.join(OPTS.out, `challenge-promotion-${name.replace(/ /g, "")}.png`) });
+    await page.click("[data-testid=ch-promo-n]");
+    await page.waitForFunction(() => window.__cecState.challenge && window.__cecState.challenge.plies === 1);
+    await page.waitForTimeout(300);
+    const after = await boardUi(page, "e8");
+    out.drag = { sent: sent.slice(), pawnShownOnE8: /pc-p$/.test(onTarget.piece || ""), picker: picker.buttons.length,
+      pickerInView: picker.buttons.every((b) => b[2] <= picker.height), small: phone ? picker.buttons.filter((b) => b[0] < 43.5 || b[1] < 43.5).length : 0,
+      overflow: lay.scrollWidth > lay.innerWidth, cancelBack: cancelled.resting && /pc-p$/.test(cancelled.piece || "") && !cancelled.promo,
+      knightOnE8: /pc-n$/.test(after.piece || "") };
+    out.drag.ok = out.drag.sent.length === 1 && out.drag.sent[0] === "e7e8n" && out.drag.pawnShownOnE8 && out.drag.picker === 5 &&
+      out.drag.pickerInView && out.drag.small === 0 && !out.drag.overflow && out.drag.cancelBack && out.drag.knightOnE8;
+    // By tap-tap: the rook.
+    state = base;
+    sent.length = 0;
+    await page.goto(`${server.base}/?again=1#/challenge`);
+    await page.waitForFunction(() => window.__cecState.challenge && window.__cecState.challenge.legal > 0);
+    await page.waitForTimeout(300);
+    geo = await boardGeometry(page, false);
+    // A refused move: the king goes back and the server's reason shows on
+    // the board (the next poll rewrites the status line).
+    refuse = true;
+    const errorsBefore = page.errors.length;
+    await tap(...geo.at("e1"));
+    await tap(...geo.at("d1"));
+    await page.waitForTimeout(400);
+    const refused = await boardUi(page, "e1");
+    // The refusal's HTTP 400 is logged by the browser itself (as with the
+    // real server); only that one line is expected.
+    const added = page.errors.splice(errorsBefore);
+    page.errors.push(...added.filter((e) => !/status of 400/.test(e)));
+    out.refusal = { sent: sent.slice(), note: refused.note, kingBack: refused.resting && /pc-k$/.test(refused.piece || "") };
+    out.refusal.ok = sent.length === 1 && sent[0] === "e1d1" && refused.note === "상대 차례입니다" && out.refusal.kingBack;
+    sent.length = 0;
+    await page.waitForTimeout(2700);  // the note is gone
+    await tap(...geo.at("e7"));
+    await tap(...geo.at("e8"));
+    await page.waitForSelector("[data-testid=ch-promo]:not([hidden])", { timeout: 5000 });
+    // The double-move window: with the GET answers held back 1 s, presses on
+    // the old position right after the move (the king, from its old legal
+    // list) send nothing.
+    slow = true;
+    await page.click("[data-testid=ch-promo-r]");
+    await page.waitForTimeout(150);
+    await tap(...geo.at("e1"));
+    await tap(...geo.at("d1"));
+    const statusDuring = await page.textContent("[data-testid=ch-status]");
+    await page.waitForFunction(() => window.__cecState.challenge && window.__cecState.challenge.plies === 1, null, { timeout: 10000 });
+    slow = false;
+    out.tap = { sent: sent.slice(), statusDuring };
+    out.tap.ok = sent.length === 1 && sent[0] === "e7e8r" && !/둘 차례/.test(statusDuring);
+    out.errors = page.errors.slice(0, 2);
+    out.ok = out.drag.ok && out.refusal.ok && out.tap.ok && page.errors.length === 0;
+  } finally {
+    await page.context().close();
+  }
+  return out;
 }
 
 async function checkChallenge(browser) {
   const server = await startServer(["--assume-viewer"], { speed: 4 });
   try {
+    // An idle league computes its first round only. Wait for it, so the
+    // challenge engines are the only engine processes while the games run.
+    const computed = await waitFor(async () => {
+      const t = await truth(server);
+      return Object.values(t.computed).filter((c) => c.round === 1).length >= 6;
+    }, 900000, 2000);
+    if (!computed) report("challenge: the first round was computed before the games", false);
     const results = [];
     for (const [name, colour] of [["desktop", "w"], ["Pixel 7", "b"], ["iPhone 13", "w"]]) {
-      const page = await newPage(browser, name, { scale: 1 });
+      const page = await newPage(browser, name, { scale: 2 });
       page.base = server.base;
       const out = await playChallenge(page, name, colour);
       await page.waitForTimeout(1500);
       await page.screenshot({ path: path.join(OPTS.out, `challenge-${name.replace(/ /g, "")}.png`), fullPage: true });
       const pgn = Boolean(await page.$("[data-testid=ch-pgn]"));
-      results.push({ name, ...out, pgn, errors: page.errors.slice(0, 2) });
+      const phone = name !== "desktop";
+      const ok = Boolean(out.outcome) && pgn && page.errors.length === 0 && out.taps > 0 && out.drags > 0 &&
+        out.problems.length === 0 && out.illegalDrop && out.illegalDrop.ok && out.offBoard && out.offBoard.ok &&
+        out.heldDrag && out.heldDrag.ok &&
+        out.midDrag && out.midDrag.ok && (!phone || (out.scroll && out.scroll.ok)) &&
+        out.promotions.every((p) => p.byDrag && p.picker && p.pawnOnTarget);
+      results.push(Object.assign({ name, ok, pgn, errors: page.errors.slice(0, 2) }, out));
+      report(`challenge ${name}: played to the end by taps and drags`, ok, results[results.length - 1]);
       await page.context().close();
+    }
+    // A promotion in a real game, if one comes: a few more desktop games
+    // whose test player pushes its pawns more (informational; the stubbed
+    // position below always checks the promotion).
+    let promotions = results.flatMap((r) => r.promotions);
+    let extra = 0;
+    while (!promotions.length && extra < OPTS.promotionGames) {
+      extra += 1;
+      const page = await newPage(browser, "desktop", { scale: 1 });
+      page.base = server.base;
+      const out = await playChallenge(page, "desktop", extra % 2 ? "w" : "b", { pawnBias: 0.85, probes: false });
+      promotions = promotions.concat(out.promotions);
+      if (page.errors.length || !out.outcome) report(`challenge: extra game ${extra}`, false, { outcome: out.outcome, errors: page.errors.slice(0, 2) });
+      await page.context().close();
+    }
+    const promoOk = promotions.every((p) => p.byDrag && p.picker && p.pawnOnTarget);
+    report("challenge: promotion by drag in a real game", promoOk,
+      promotions.length ? { promotions, extraGames: extra }
+        : `not reached in ${3 + extra} games (the stubbed position below checks it)`);
+    const key = (await api(server, "/api/players")).body.players[0].key;
+    for (const name of ["desktop", "Pixel 7", "iPhone 13"]) {
+      const stub = await promotionStub(browser, server, name, key);
+      report(`challenge ${name}: promotion by drag and by tap-tap (stubbed position)`, stub.ok, stub);
     }
     // While a challenge runs, another screen only watches.
     const owner = await newPage(browser, "desktop", { scale: 1 });
     await owner.goto(`${server.base}/#/challenge`);
     await owner.waitForSelector("[data-testid=ch-start]:not([disabled])");
+    await owner.click("[data-testid=ch-colour-w]");
     await owner.click("[data-testid=ch-start]");
-    await owner.waitForFunction(() => window.__cecState.challenge && window.__cecState.challenge.owner);
+    await owner.waitForFunction(() => window.__cecState.challenge && window.__cecState.challenge.owner &&
+      window.__cecState.challenge.turn === "user");
     const viewer = await newPage(browser, "Pixel 7", { scale: 1 });
+    const viewerPosts = [];
+    viewer.on("request", (r) => { if (r.method() === "POST" && r.url().includes("/api/challenge/")) viewerPosts.push(r.url()); });
     await viewer.goto(`${server.base}/#/challenge`);
     await viewer.waitForFunction(() => window.__cecState.challenge && window.__cecState.challenge.owner === false);
+    await viewer.waitForTimeout(300);
     const busyText = await viewer.textContent("[data-testid=ch-status]");
+    const geo = await boardGeometry(viewer, false);
+    await viewer.touchscreen.tap(...geo.at("e2"));
+    await viewer.touchscreen.tap(...geo.at("e4"));
+    await viewer.evaluate(() => {
+      const d = document.createElement("div");
+      d.style.height = "2000px";
+      document.body.appendChild(d);
+      window.scrollTo(0, 0);
+    });
+    await viewer.waitForTimeout(200);
+    await dragPath(viewer, true, [geo.at("d2"), geo.at("d5")]);
+    await viewer.waitForTimeout(800);
+    const seen = await viewer.evaluate(() => {
+      const svg = document.querySelector("[data-testid=challenge-screen] svg.board");
+      return { play: svg.classList.contains("play"), touchAction: getComputedStyle(svg).touchAction, scrollY: window.scrollY,
+        selected: svg.querySelectorAll(".selected, .target").length, plies: window.__cecState.challenge.plies };
+    });
     await owner.evaluate(async () => {
       const token = sessionStorage.getItem("cec-challenge");
       await fetch("/api/challenge/resign", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token }) });
     });
-    const ok = results.every((r) => r.outcome && r.pgn && !r.errors.length) && /다른 화면에서 도전 중/.test(busyText);
-    report("challenge: played to the end on the desktop, Pixel 7 and iPhone 13", ok, { results, busyText });
+    const watchOk = /다른 화면에서 도전 중/.test(busyText) && viewerPosts.length === 0 && !seen.play &&
+      seen.touchAction === "auto" && seen.selected === 0 && seen.plies === 0 && seen.scrollY > 20 && viewer.errors.length === 0;
+    report("challenge: another screen only watches (no move, no selection, its board scrolls the page)", watchOk,
+      { busyText, posts: viewerPosts.length, ...seen, errors: viewer.errors.slice(0, 2) });
     await owner.context().close();
     await viewer.context().close();
   } finally {

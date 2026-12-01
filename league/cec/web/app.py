@@ -5,7 +5,7 @@
                         [--base-budget B] [--jobs N] [--host H] [--port P]
                         [--mode watch|fast] [--autostart] [--no-open]
     test and CI only:   [--assume-viewer] [--speed X] [--exit-after-round N]
-                        [--test-hooks] [--test-send-delay-ms MS]
+                        [--exit-when-done] [--test-hooks] [--test-send-delay-ms MS]
 
 Threads: main (start, Ctrl+C, keeping the PC awake, the shutdown order),
 the broadcast room, the writer, the console, the HTTP threads, one send
@@ -59,6 +59,8 @@ def build_parser():
     p.add_argument("--assume-viewer", action="store_true", help="(tests) broadcast without a watching screen")
     p.add_argument("--speed", type=float, default=1.0, help="(tests) virtual time speed")
     p.add_argument("--exit-after-round", type=int, default=None, help="(tests) stop after N rounds")
+    p.add_argument("--exit-when-done", action="store_true",
+                   help="(tests, measurements) stop the server once every round has been broadcast")
     p.add_argument("--test-hooks", action="store_true", help="(tests) test endpoints on loopback")
     p.add_argument("--test-send-delay-ms", type=int, default=0, help="(tests) delay line for WebSocket frames")
     return p
@@ -308,6 +310,14 @@ class Api:
 # -- start ------------------------------------------------------------------------------------
 
 
+def should_exit_when_finished(args):
+    """Whether the server stops by itself once the league is finished: only
+    for runs without a person (--exit-when-done, or --exit-after-round whose
+    round count the league did not reach). A normal server stays up so the
+    replays and the standings can still be watched."""
+    return bool(args.exit_when_done) or args.exit_after_round is not None
+
+
 def default_db(args):
     name = "quick.sqlite" if args.quick else "exhibition.sqlite"
     return os.path.join(DEFAULT_DIR, name)
@@ -506,7 +516,9 @@ def run(args, console):
                 if args.exit_after_round is not None and room.rounds_completed >= args.exit_after_round:
                     console.say(f"{room.rounds_completed} round(s) broadcast; stopping (--exit-after-round)")
                     break
-                if room.finished and args.exit_after_round is not None:
+                if room.finished and should_exit_when_finished(args):
+                    console.say("the league is finished; stopping (--exit-when-done)"
+                                if args.exit_when_done else "the league is finished; stopping")
                     break
         except KeyboardInterrupt:
             console.say("Ctrl+C")

@@ -39,6 +39,15 @@ class FakeRules:
         self.closed = True
 
 
+class PromotionRules(FakeRules):
+    """White's first move may promote the a-pawn (four choices) or push b2b3."""
+
+    def legal(self):
+        if not self.moves:
+            return ["a7a8q", "a7a8r", "a7a8b", "a7a8n", "b2b3"]
+        return super().legal()
+
+
 class FakePlayer:
     def __init__(self):
         self.calls = 0
@@ -63,13 +72,13 @@ def wait_for(fn, timeout=5.0):
 
 
 class ChallengeTest(common.TempDirTestCase):
-    def make(self, db, clock=None, mate_at=4):
+    def make(self, db, clock=None, mate_at=4, rules=FakeRules):
         writer, source, _ = sp.make_league(db)
         self.addCleanup(writer.close)
         players = {p.key: gate.public_player(p) for p in source.players(1)}
         manager = ChallengeManager(writer, source, source.config, players,
                                    monotonic=clock or time.monotonic,
-                                   engine_factory=lambda: FakeRules(mate_at), player_factory=lambda c: FakePlayer())
+                                   engine_factory=lambda: rules(mate_at), player_factory=lambda c: FakePlayer())
         self.addCleanup(manager.close)
         return manager, writer, source, players
 
@@ -111,6 +120,28 @@ class ChallengeTest(common.TempDirTestCase):
             db.close()
         # a new challenge may start now
         manager.start(key, "b")
+
+    def test_promotion_needs_the_chosen_piece(self):
+        # The page shows every promotion of the legal list (the picker after a
+        # drop or a second tap); the server takes only a move of that list, so
+        # a promotion without its piece is refused.
+        manager, writer, _source, players = self.make(self.path("p.sqlite"), mate_at=40, rules=PromotionRules)
+        token = manager.start(sorted(players)[0], "w")
+        state = wait_for(lambda: (lambda s: s if s["turn"] == "user" else None)(manager.state(token)))
+        self.assertEqual([m for m in state["legal"] if m.startswith("a7a8")], ["a7a8q", "a7a8r", "a7a8b", "a7a8n"])
+        for bad in ("a7a8", "a7a8k", "a7a8Q", "a7b8q"):
+            with self.assertRaises(ChallengeError) as refused:
+                manager.move(token, bad)
+            self.assertEqual(refused.exception.code, "illegal")
+        manager.move(token, "a7a8n")
+        state = wait_for(lambda: (lambda s: s if s["turn"] == "user" else None)(manager.state(token)))
+        self.assertEqual(state["moves"][0], "a7a8n")
+        writer.flush()
+        db = sqlite3.connect(self.path("p.sqlite"))
+        try:
+            self.assertTrue(db.execute("SELECT moves FROM ch_games").fetchone()[0].startswith("a7a8n "))
+        finally:
+            db.close()
 
     def test_resign_and_engine_first_as_black(self):
         manager, _writer, _source, players = self.make(self.path("r.sqlite"))

@@ -20,6 +20,7 @@ export class ControlScreen {
     try {
       this.info = await (await fetch(`/api/state?token=${this.net.token || ""}`)).json();
     } catch (e) { this.info = null; }
+    if (this.gone) return;
     if (this.info && this.info.control) this.net.subscribe(["control"]);
     this.render();
   }
@@ -54,6 +55,7 @@ export class ControlScreen {
       if (login) {
         login.onclick = async () => {
           const out = await this.net.login(body.querySelector("#pw").value);
+          if (this.gone) return;
           if (out && out.token) { this.info.control = true; this.net.reconnect(); this.load(); }
           else body.querySelector("#login-msg").textContent = KO.control.loginFailed;
         };

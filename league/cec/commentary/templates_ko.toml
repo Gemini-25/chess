@@ -7,7 +7,9 @@
 # lead, plan, old_plan, target, best, san, move_no, remaining_pct, elo_gap,
 # stage, ending, mate_in. A template is used only when all its placeholders have a
 # value and all its tags match; templates with more matching tags win, then
-# templates with {style}. Within one game a template is never used twice.
+# templates with {style}. Within one game a template is never used twice,
+# and no sentence is in two templates (split at . ! ?), so no sentence is
+# shown twice in a game either.
 #
 # Tags: <role>.<style> (aggressive, cautious, materialist, gambler, closed,
 # open, trader, complicator, contempt, saver, spender), <role>.family.<name>,
@@ -27,7 +29,7 @@ text = "{move_no} {san}, {mover}의 실수입니다. 심판이 본 손실은 {lo
 
 [[blunder]]
 id = "blunder.03"
-text = "심판은 {best:을} 원했지만 {mover:은} {san:을} 두었습니다. {loss}폰 손해입니다."
+text = "심판은 {best:을} 원했지만 {mover:은} {san:을} 두었습니다. 그 차이가 {loss}폰입니다."
 
 [[blunder]]
 id = "blunder.04"
@@ -43,7 +45,7 @@ text = "{mover:이} 흔들립니다. 더 나은 수가 있었는데 {loss}폰을
 
 [[blunder]]
 id = "blunder.07"
-text = "{style} {mover:이} 이번에는 계산을 놓쳤습니다. {loss}폰 손해입니다."
+text = "{style} {mover:이} 이번에는 계산을 놓쳤습니다. 대가는 {loss}폰입니다."
 
 [[blunder]]
 id = "blunder.08"
@@ -263,7 +265,7 @@ text = "{old_plan:은} 여기까지입니다. {mover:이} {plan:을} 꺼내 들�
 
 [[plan_change]]
 id = "plan.05"
-text = "{mover}의 머릿속 지도가 바뀌었습니다. 이제 {plan}입니다."
+text = "{mover}의 머릿속 지도가 바뀌었습니다. 새로 그린 길은 {plan}입니다."
 
 [[plan_change]]
 id = "plan.06"
@@ -327,7 +329,7 @@ text = "{loser}의 각성 {stage}차도 {winner:을} 막지 못했습니다."
 
 [[giant_kill]]
 id = "giant.04"
-text = "{style} {winner:이} 각성 선수를 잡았습니다. 거인 사냥입니다."
+text = "{style} {winner:이} 각성 선수 사냥에 성공했습니다."
 
 [[giant_kill]]
 id = "giant.05"
