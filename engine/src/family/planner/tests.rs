@@ -348,23 +348,27 @@ fn the_check_runs_only_where_the_plan_entered_the_decision() {
 
 #[test]
 fn an_overruled_move_is_the_checks_best() {
+    // 10,000 nodes: the check gets 1/8 of them (1,250), as it got 1/4 of
+    // 5,000 before the check share became 125 permille (decision 11,
+    // 2026-12-01).
+    const N: u64 = 10_000;
     let prof = profile(r#""abilities": {"opening": 1, "focus": 20, "mental": 20}, "talent": {"pack_level": 1}"#);
     let mut p = Planner::new();
-    let r = run(&mut p, &prof, &pos(OVERRULED), &Limits::nodes(5000));
+    let r = run(&mut p, &prof, &pos(OVERRULED), &Limits::nodes(N));
     assert_eq!(extra(&r, "plancheck"), Some("overruled oppplan=-"));
     let last = p.last_search();
     let best = r.best_move.unwrap();
     assert_ne!(best, last.chosen);
     assert_eq!(r.pv.first(), Some(&best));
     assert!(last.check_depth >= 1);
-    assert_eq!(r.nodes, 5000);
+    assert_eq!(r.nodes, N);
     // The plan is banned for the next moves.
     let plan = PlanId::from_name(&plan_field(&r, "plan")).unwrap();
     let st = p.plan_state(Color::White);
     assert_eq!(st.banned.map(|b| b.0), Some(plan));
     // Pack 0 plays the plan search's own choice.
     let mut q = Planner::new();
-    let plain = run(&mut q, &profile(r#""abilities": {"opening": 1, "focus": 20, "mental": 20}"#), &pos(OVERRULED), &Limits::nodes(5000));
+    let plain = run(&mut q, &profile(r#""abilities": {"opening": 1, "focus": 20, "mental": 20}"#), &pos(OVERRULED), &Limits::nodes(N));
     assert!(extra(&plain, "plancheck").is_none());
 }
 

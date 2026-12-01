@@ -4,7 +4,7 @@
 //!
 //! | level | adds                                                           |
 //! |-------|----------------------------------------------------------------|
-//! | 1     | the plan check: the plan search B gets `1000 - 250` permille of |
+//! | 1     | the plan check: the plan search B gets `1000 - 125` permille of |
 //! |       | the allowance; after the personality choice a search A without |
 //! |       | plan (plain evaluation and ordering, no root bonus, its own    |
 //! |       | table, no candidate pass) spends every node that is left. When |
@@ -15,8 +15,11 @@
 //! | 2     | + the opponent's plan, chosen by the same rules; 500 permille  |
 //! |       | of its progress is taken off the planner's evaluation; margin  |
 //! |       | 50 cp                                                          |
-//! | 3     | check share 333 permille, margin 40 cp, the opponent's term in |
-//! |       | full, plans reviewed every 2 own moves                         |
+//! | 3     | margin 40 cp, the opponent's term in full, plans reviewed      |
+//! |       | every 2 own moves                                              |
+//!
+//! The check share is 125 permille at every level (reports/m3-decisions.md
+//! decision 11, 2026-12-01; 250, 250 and 333 permille before).
 //!
 //! The check runs only where the plan entered B's decision
 //! (`PLAN_CHECK_NARROW`, reports/m3-decisions.md decision 11 (b)): when B
@@ -39,8 +42,11 @@ use crate::family::MATE_BOUND;
 use crate::tuning::{self, Knob};
 use crate::types::{Move, Square};
 
-/// Permille of the allowance the check gets (B the rest), by pack level.
-pub const PLAN_CHECK_SHARE_PERMILLE: [u64; 4] = [0, 250, 250, 333];
+/// Permille of the allowance the check gets (B the rest), by pack level:
+/// 1/8 at every level (decision 11, 2026-12-01: packs 1, 2 and 3 at 125
+/// met the line of the decisions memo over all games against pack 0, pack
+/// 3 narrowly, reports/m3-planner.md 13; 250, 250 and 333 before).
+pub const PLAN_CHECK_SHARE_PERMILLE: [u64; 4] = [0, 125, 125, 125];
 /// The chosen move is wrong when A scores it more than this below A's
 /// best (centipawns), by pack level.
 pub const PLAN_WRONG_MARGIN_CP: [i32; 4] = [0, 60, 50, 40];
@@ -187,12 +193,12 @@ mod tests {
 
     #[test]
     fn the_cap_leaves_the_check_its_share() {
-        assert_eq!(plan_search_cap(20_000, 1), 15_000);
-        assert_eq!(plan_search_cap(20_000, 2), 15_000);
-        assert_eq!(plan_search_cap(20_000, 3), 13_340);
+        assert_eq!(plan_search_cap(20_000, 1), 17_500);
+        assert_eq!(plan_search_cap(20_000, 2), 17_500);
+        assert_eq!(plan_search_cap(20_000, 3), 17_500);
         assert_eq!(plan_search_cap(0, 1), 0);
         assert_eq!(plan_search_cap(1, 1), 0);
-        assert_eq!(plan_search_cap(u64::MAX, 3), (u64::MAX as u128 * 667 / 1000) as u64);
+        assert_eq!(plan_search_cap(u64::MAX, 3), (u64::MAX as u128 * 875 / 1000) as u64);
         for l in 1..3 {
             assert!(PLAN_CHECK_SHARE_PERMILLE[l + 1] >= PLAN_CHECK_SHARE_PERMILLE[l]);
             assert!(PLAN_WRONG_MARGIN_CP[l + 1] < PLAN_WRONG_MARGIN_CP[l]);

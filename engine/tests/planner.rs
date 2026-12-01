@@ -1030,19 +1030,22 @@ fn pack_levels_change_the_play_and_keep_it_deterministic() {
 fn the_check_overrules_a_wrong_plan_move() {
     // The chosen move of the plan search loses to the check here; the
     // final line is the check's and the style line stays as it was.
+    // 10,000 nodes: the check gets 1/8 of them (1,250), as it got 1/4 of
+    // 5,000 before the check share became 125 permille (decision 11,
+    // 2026-12-01).
     let fen = "r2qkb1r/ppp1pppp/2n2n2/3p1b2/3P4/2N1PN2/PPP2PPP/R1BQKB1R w KQkq - 1 5";
     let members = r#""abilities": {"opening": 1, "focus": 20, "mental": 20}, "talent": {"pack_level": 1}"#;
     let mut s = Session::planner(members);
     s.send(&format!("position fen {fen}"));
-    let go = s.go("nodes 5000");
+    let go = s.go("nodes 10000");
     assert_eq!(go.extra("plancheck").as_deref(), Some("overruled oppplan=-"));
-    assert_eq!(go.nodes(), 5000);
+    assert_eq!(go.nodes(), 10000);
     assert_eq!(go.pv().first(), Some(&go.best));
     assert!(go.extra("style").is_some());
     // The next move does not choose the banned plan.
     let plan = go.plan_field("plan");
     s.send(&format!("position fen {fen} moves {} a7a6", go.best));
-    let next = s.go("nodes 5000");
+    let next = s.go("nodes 10000");
     assert_ne!(next.plan_field("plan"), plan);
 }
 
