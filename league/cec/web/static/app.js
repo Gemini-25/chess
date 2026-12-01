@@ -66,7 +66,12 @@ function route() {
   const [name, query] = (head || "live").split("?");
   const key = SCREENS[name] ? name : "live";
   const args = rest.length ? rest : (query ? [`?${query}`] : []);
-  if (current && current.leave) current.leave();
+  // An answer still on its way to the old screen must not write into the
+  // new one (they share <main>): screens check `gone` after each await.
+  if (current) {
+    current.gone = true;
+    if (current.leave) current.leave();
+  }
   const main = document.getElementById("screen");
   main.innerHTML = "";
   window.__cecState.screen = key;

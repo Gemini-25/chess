@@ -84,8 +84,11 @@ export class PlayerScreen {
     this.net.subscribe(["standings"]);
     try {
       const response = await fetch(`/api/player?key=${encodeURIComponent(this.key)}`);
+      if (this.gone) return;
       if (!response.ok) { this.root.querySelector("#pl-body").innerHTML = `<p>${P.notFound}</p>`; return; }
-      this.render(await response.json());
+      const data = await response.json();
+      if (this.gone) return;
+      this.render(data);
     } catch (e) { /* the next standings message tries again */ }
   }
 

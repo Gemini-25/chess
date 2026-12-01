@@ -35,6 +35,7 @@ export class LiveScreen {
   async loadSource() {
     try {
       const data = await (await fetch(`/api/state?token=${this.net.token || ""}`)).json();
+      if (this.gone) return;
       this.shared.source = data.source;
       this.control = data.control;
       if (data.focus) this.shared.focus = data.focus;

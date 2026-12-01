@@ -70,6 +70,7 @@ export class ReplayScreen {
       const q = new URLSearchParams(filters);
       data = await (await fetch(`/api/games?${q.toString()}`)).json();
     } catch (e) { /* keep empty */ }
+    if (this.gone || this.listParams !== params) return;
     const names = {};
     for (const p of players) names[p.key] = p.name;
     const box = this.root.querySelector("#r-list");
@@ -121,8 +122,10 @@ export class ReplayScreen {
     try {
       response = await fetch(`/api/game?gid=${encodeURIComponent(gid)}`);
     } catch (e) { response = null; }
+    if (this.gone) return;
     if (!response || !response.ok) { this.view.clear(KO.notFound); return; }
     const msg = await response.json();
+    if (this.gone) return;
     if (msg.phase !== "done") { location.hash = `#/live/${gid}`; return; }
     this.view.setGame({ header: msg.header, phase: msg.phase, moves: msg.moves, lines: msg.lines || {},
       comments: msg.comments || [], events: msg.events || [], card: null });

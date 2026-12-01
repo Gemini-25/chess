@@ -20,6 +20,7 @@ export class ConnectScreen {
   async load() {
     let info;
     try { info = await (await fetch("/api/connect")).json(); } catch (e) { return; }
+    if (this.gone) return;
     const body = this.root.querySelector("#cn-body");
     const phones = `<p class="${info.phones ? "" : "big warn"}" data-testid="phones">${KO.connect.phones(info.phones)}</p>`;
     const addresses = info.addresses.map((a, i) =>

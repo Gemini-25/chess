@@ -208,7 +208,28 @@ tr.rival-row td { background: var(--zone-champion); }
 @media (max-width: 760px) { .ch-grid { grid-template-columns: minmax(0, 1fr); } }
 .ch-side { display: grid; gap: 8px; align-content: start; }
 svg.board .selected { fill: rgba(45, 104, 176, .45); }
-svg.board .target { fill: rgba(30, 30, 30, .28); }
+svg.board .target { fill: rgba(30, 30, 30, .28); pointer-events: none; }
+svg.board .hover { fill: rgba(45, 104, 176, .25); stroke: var(--accent); stroke-width: 6; pointer-events: none; }
+#ch-board svg.board { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+/* The user's turn: the board takes touches, so dragging a piece does not
+   scroll the page (other screens and the engine's turn scroll as usual). */
+svg.board.play { touch-action: none; cursor: pointer; }
+svg.board use.dragging { pointer-events: none; }
+/* The promotion picker sits over the middle of the board, the note of an
+   illegal drop over its top edge (the opponent's side: the board turns for
+   black), so the user's own pieces stay in view. */
+#ch-promo { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max-content;
+  max-width: calc(100% - 16px); justify-content: center; padding: 10px; border-radius: 10px;
+  background: var(--overlay); box-shadow: 0 2px 12px rgba(0,0,0,.3); }
+.ch-promo-title { flex-basis: 100%; text-align: center; font-weight: 700; }
+#ch-note { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); margin: 0; padding: 6px 12px;
+  border-radius: 8px; background: var(--overlay); box-shadow: 0 2px 10px rgba(0,0,0,.25); pointer-events: none;
+  white-space: nowrap; }
+#ch-note:empty { display: none; }
+/* Phones: the board spans the screen but 4px, for squares of 44px or more. */
+@media (max-width: 760px) {
+  #ch-game .ch-boardbox { width: auto; margin: 0 -17px; max-width: none; padding: 0; border: none; background: none; }
+}
 
 /* -- corners -- */
 .qr-panel { position: fixed; right: 12px; bottom: 12px; background: var(--panel); border: 1px solid var(--line);

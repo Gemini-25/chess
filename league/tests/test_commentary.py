@@ -2,10 +2,15 @@
 (docs/m5-spectator.md 12, 16.2)."""
 
 import copy
+import json
+import sqlite3
 import unittest
 
-import common  # noqa: F401
+import common
+import spectator as sp
 from cec import commentary
+from cec.broadcast import state as statemod
+from cec.broadcast import views
 from cec.broadcast import visibility as gate
 from cec.commentary import detect, korean
 
@@ -84,6 +89,24 @@ class TemplateFileTest(unittest.TestCase):
     def test_file_is_complete_and_correct(self):
         templates = commentary.Templates.load()
         self.assertEqual(templates.problems(), [])
+
+    def test_no_sentence_is_in_two_templates(self):
+        # "한 판 안에서 같은 문구가 두 번 나오지 않는다": two plan changes of one game
+        # once showed "이제 약한 폰 공략입니다." twice (plan.05 and plan.10).
+        templates = commentary.Templates.load()
+        owner = {}
+        for items in templates.by_kind.values():
+            for t in items:
+                for sentence in commentary.template_sentences(t.text):
+                    self.assertNotIn(sentence, owner, f"{t.id} and {owner.get(sentence)}")
+                    owner[sentence] = t.id
+        self.assertEqual(commentary.template_sentences("가입니다. {plan}입니다! 누가 맞을까요? 끝"),
+                         ["가입니다.", "{plan}입니다!", "누가 맞을까요?", "끝"])
+        shared = commentary.Templates({"plan_change": [
+            commentary.Template("plan_change", {"id": "a", "text": "{mover}의 지도가 바뀌었습니다. 이제 {plan}입니다."}),
+            commentary.Template("plan_change", {"id": "b", "text": "{mover:이} 계획을 접었습니다. 이제 {plan}입니다."}),
+        ]}, "x")
+        self.assertTrue(any("is also in a" in p for p in shared.problems()))
 
     def test_every_kind_has_style_templates_and_names(self):
         templates = commentary.default_templates()
@@ -240,8 +263,10 @@ class GenerateTest(unittest.TestCase):
             self.assertEqual(first["lines"], second["lines"])
             ids = [line["template"] for line in first["lines"]]
             texts = [line["text"] for line in first["lines"]]
+            sentences = [s for text in texts for s in commentary.template_sentences(text)]
             self.assertEqual(len(ids), len(set(ids)))
             self.assertEqual(len(texts), len(set(texts)))
+            self.assertEqual(len(sentences), len(set(sentences)))
             self.assertEqual(first["skipped"], 0)
 
     def test_caps_fill_in_visible_order(self):
@@ -345,6 +370,136 @@ class GenerateTest(unittest.TestCase):
         for event in gate.visible_events(rec, gate.Position("done", 41)):
             self.assertLessEqual(set(event["data"]), set(gate.EVENT_KEYS[event["kind"]]))
             self.assertNotIn("recheck_before_cp", event["data"])
+
+
+# -- one hand-made game per kind through the real path (16.1 해설 (5), (1)) ------------------
+
+
+def crafted_cases():
+    """{kind: (changes to a neutral synthetic game, players, Elo before the
+    game)}: one hand-made game per event kind. Players carry a declared
+    history (stage, state, awakened_since) like the exhibition league's."""
+    awake = {"stage": 2, "state": "peak", "since": 1}
+    old = {"stage": 2, "state": "declining", "since": -2}
+    plain = {"stage": 0, "state": "normal", "since": None}
+    return {
+        "blunder": ({"events": [{"ply": 21, "kind": "blunder", "side": "w", "confirmed": True, "data": {
+            "loss_cp": 250, "before_cp": 41, "after_cp": -209, "rechecked": True, "recheck_before_cp": 40,
+            "recheck_after_cp": -220, "recheck_loss_cp": 260}}]}, (plain, plain), (1500, 1500)),
+        "sacrifice": ({"events": [{"ply": 15, "kind": "sacrifice", "side": "w", "confirmed": True, "data": {
+            "material_drop": 3, "before_cp": 35, "after_cp": 38, "quiet_before_ply": 14, "quiet_after_ply": 18,
+            "rechecked": True, "recheck_before_cp": 30, "recheck_after_cp": 33}}]}, (plain, plain), (1500, 1500)),
+        "reversal": ({"events": [{"ply": 19, "kind": "reversal", "side": "b", "confirmed": True, "data": {
+            "from_side": "w", "lost_lead_cp": 150, "new_lead_cp": 200, "swing_cp": 350, "confirmed_ply": 25}}]},
+                     (plain, plain), (1500, 1500)),
+        "brilliancy": ({"events": [{"ply": 27, "kind": "blunder", "side": "b", "confirmed": False, "data": {
+            "loss_cp": 230, "before_cp": 0, "after_cp": 230, "rechecked": True, "recheck_before_cp": 10,
+            "recheck_after_cp": 5, "recheck_loss_cp": -5}}]}, (plain, plain), (1500, 1500)),
+        "dream": ({"moves": {12: {"white_cp": 150, "black_cp": -120}}}, (plain, plain), (1500, 1500)),
+        "budget_crisis": ({"moves": {30: {"remaining": 2000}}}, (plain, plain), (1500, 1500)),
+        "plan_change": ({"moves": {
+            10: {"extras": {"plan": "open_file", "planchange": "1", "plantarget": "file:e"}},
+            24: {"extras": {"plan": "kingside_attack", "planchange": "1", "plantarget": "sq:g8"}},
+        }}, (plain, plain), (1500, 1500)),
+        "upset": ({"result": "1-0"}, (plain, plain), (1290, 1500)),
+        "giant_kill": ({"result": "1-0"}, (plain, awake), (1500, 1500)),
+        "rival_meet": ({}, (awake, old), (1500, 1500)),
+        "succession": ({"result": "1-0"}, (awake, old), (1500, 1500)),
+    }
+
+
+class CraftedRealPathTest(common.TempDirTestCase):
+    """One hand-made game per kind of part 1 goes the way a computed game
+    goes: stored like the runner's result, detected, derived events and
+    lines written with the room's own function (`save_commentary`), read
+    back like a restart or a replay does (`load_records`), gated at the
+    positions just before and at the moment the line becomes known, and
+    turned into the `comment` message and the replay `game` message."""
+
+    def test_every_kind_reaches_the_messages(self):
+        db = self.path("crafted.sqlite")
+        writer, source, _ = sp.make_league(db)
+        self.addCleanup(writer.close)
+        run_id = source.run_id
+        slots = source.round(1).games() + source.round(2).games()
+        players = {p.key: gate.public_player(p) for p in source.players()}
+        settings = sp.screen_settings()
+        cases = crafted_cases()
+        self.assertEqual(set(cases), set(commentary.EVENT_KINDS))
+        for (kind, (changes, (white_history, black_history), elo)), slot in zip(sorted(cases.items()), slots):
+            with self.subTest(kind=kind):
+                job = slot.job
+                result = changes.get("result", "1/2-1/2")
+                termination = "adjudication_resign" if result != "1/2-1/2" else "draw_repetition"
+                record = sp.synthetic_result(source, job, plies=40, result=result, termination=termination,
+                                             events=copy.deepcopy(changes.get("events", ())))
+                for ply, fields in changes.get("moves", {}).items():
+                    record["moves"][ply - 1].update(copy.deepcopy(fields))
+                # Public player items with the declared history of the case.
+                white = dict(players[slot.white], stage=white_history["stage"], state=white_history["state"],
+                             awakened_since=white_history["since"], awakened=white_history["stage"] >= 1)
+                black = dict(players[slot.black], stage=black_history["stage"], state=black_history["state"],
+                             awakened_since=black_history["since"], awakened=black_history["stage"] >= 1)
+                ctx = commentary.GameContext(
+                    white=white, black=black, elo=elo, budgets=source.job_budgets(job), seed=job["seed"],
+                    opening_fen=job["opening"]["fen"], first_win=lambda w, l: True,
+                )
+                # 1. stored like a computed game, then detected
+                writer.run(lambda store, r=record: store.save_game(run_id, r))
+                out = commentary.generate(record, ctx)
+                self.assertEqual(out["skipped"], 0)
+                self.assertIn(kind, {item["kind"] for item in out["items"]})
+                # 2. derived events and lines written the way the room writes them
+                derived = detect.derived_events(out["items"])
+                writer.run(lambda store, j=job["job_id"], d=derived, ls=out["lines"]:
+                           statemod.save_commentary(store, run_id, j, d, ls))
+                writer.flush()
+                rows = sqlite3.connect(db)
+                try:
+                    game_id = rows.execute("SELECT id FROM games WHERE run_id = ? AND job_id = ?",
+                                           (run_id, job["job_id"])).fetchone()[0]
+                    table = "events" if kind in detect.RUNNER_KINDS else "derived_events"
+                    where = " AND confirmed = 1" if table == "events" else ""
+                    stored = rows.execute(f"SELECT COUNT(*) FROM {table} WHERE game_id = ? AND kind = ?{where}",
+                                          (game_id, kind)).fetchone()[0]
+                    lines = rows.execute("SELECT text FROM commentary WHERE game_id = ? AND kind = ?",
+                                         (game_id, kind)).fetchall()
+                finally:
+                    rows.close()
+                self.assertEqual(stored, 1, f"{kind} in {table}")
+                self.assertEqual(len(lines), 1)
+                # 3. read back (restart, replay)
+                back = writer.run(lambda store, j=job["job_id"]: statemod.load_records(store, run_id, [j]))[job["job_id"]]
+                line = next(item for item in back["cm_lines"] if item["kind"] == kind)
+                self.assertEqual(line["text"], lines[0][0])
+                self.assertTrue(any(name in line["text"] for name in (white["name"], black["name"])), line["text"])
+                self.assertNotIn("{", line["text"])
+                # 4. the gate: not before the line is known, then shown
+                if line["after_end"]:
+                    hidden, shown = gate.Position("live", 40), gate.Position("postgame", 40)
+                elif line["at_ply"] == 0:
+                    hidden, shown = gate.Position("scheduled"), gate.Position("pregame")
+                else:
+                    hidden, shown = gate.Position("live", line["at_ply"] - 1), gate.Position("live", line["at_ply"])
+                self.assertNotIn(kind, {c["kind"] for c in gate.visible_comments(back, hidden)})
+                self.assertNotIn(kind, {e["kind"] for e in gate.visible_events(back, hidden)})
+                self.assertIn(kind, {c["kind"] for c in gate.visible_comments(back, shown)})
+                event = next(e for e in gate.visible_events(back, shown) if e["kind"] == kind)
+                self.assertLessEqual(set(event["data"]), set(gate.EVENT_KEYS[kind]))
+                # 5. the messages: the live `comment` message and the replay `game` message
+                game = type("Game", (), {})()
+                game.slot = slot
+                message = [views.comment_message(game, c)
+                           for c in gate.comments_at(back, line["at_ply"], after_end=line["after_end"])
+                           if c["kind"] == kind]
+                self.assertEqual(len(message), 1)
+                self.assertEqual(set(message[0]), {"type", "gid", "kind", "ply", "side", "text", "level"})
+                self.assertEqual(message[0]["text"], line["text"])
+                view_ctx = views.ViewContext(source, players, source.ratings([]), "watch", settings=settings)
+                replay = views.archived_game(db, run_id, job["job_id"], slot, view_ctx, 1)
+                self.assertIn(line["text"], [c["text"] for c in replay["comments"]])
+                self.assertIn(kind, {e["kind"] for e in replay["events"]})
+                json.dumps(replay, ensure_ascii=False)
 
 
 if __name__ == "__main__":

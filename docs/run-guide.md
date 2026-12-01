@@ -222,7 +222,7 @@ python3 -m sqlite3 data/demo/demo.sqlite "SELECT CASE WHEN m.side = 'w' THEN g.w
 - 이 파일은 아직 방송하지 않은 판의 결과도 담고 있어서, 5.1절의 다시보기 페이지와 `pgn` 내보내기는 `--spoilers` 를 붙여야 만듭니다.
 - 끄기: 터미널에서 Ctrl+C, 또는 "제어" 탭의 "서버 끄기"(이 PC에서만). `watch.cmd` 창에서 Ctrl+C를 누르면 서버가 꺼진 뒤 cmd가 "Terminate batch job (Y/N)?"를 묻습니다. 어느 쪽을 눌러도 됩니다.
 - 옵션: `--db`, `--divisions 1`, `--base-budget`(새 리그를 만들 때만), `--jobs`, `--host 127.0.0.1`(이 PC에서만), `--port`, `--mode fast`, `--autostart`. 전체 목록은 `scripts/watch.sh --help`.
-- 계산 시간: 기본 시범 리그(20명, 360판)는 B 30,000에서 한 라운드(20판)에 동시 2판이면 5분 안팎을 계산합니다. 맨 처음에는 1라운드 계산을 기다리고, 그다음부터는 한 라운드를 방송하는 동안 다음 라운드를 계산합니다. 느리면 `--divisions 1` 이나 `--quick` 을 쓰세요.
+- 계산 시간: 기본 시범 리그(20명, 360판)는 B 30,000에서 한 라운드(20판)에 동시 2판이면 3~5분을 계산합니다(4코어 개발 장비에서 360판을 고속 모드로 두니 라운드당 평균 약 200초, 모두 59분 37초). 맨 처음에는 1라운드 계산을 기다리고, 그다음부터는 한 라운드를 방송하는 동안 다음 라운드를 계산합니다. 느리면 `--divisions 1` 이나 `--quick` 을 쓰세요.
 
 화면(위 막대의 탭):
 
@@ -233,14 +233,23 @@ python3 -m sqlite3 data/demo/demo.sqlite "SELECT CASE WHEN m.side = 'w' THEN g.w
 | 순위표 | 부별 순위(승점, 동점 가름, 실시간 Elo, 최근 5판, 구역 색)와 크로스테이블. 방송이 끝난 판만 셉니다 |
 | 다시보기 | 방송이 끝난 판의 목록(라운드, 선수, 해설 종류로 거름). 화살표 키, 밀기, 단추로 한 수씩 보고, 재생은 방송과 같은 쉼으로 둡니다(1배, 2배, 4배) |
 | 선수 | 선수 한 명의 능력치(레이더), 성향, 전적, 시즌 순위, 레이팅 추이, 스타일 통계, 상대 전적과 라이벌, 최근 판, 대표 경기. 방송이 끝난 판만 셉니다 |
-| 도전 | 리그 선수를 골라 직접 둡니다. 기물을 누르고 갈 칸을 누릅니다(폰은 탭). 한 번에 한 판이고 시작한 화면만 둡니다. 끝나면 PGN을 내려받습니다. 리그 기록에는 들어가지 않습니다 |
+| 도전 | 리그 선수를 골라 직접 둡니다. 기물을 갈 칸으로 끌어다 놓거나(PC는 마우스, 폰은 손가락), 기물을 누르고 갈 칸을 누릅니다. 갈 수 없는 칸에 놓으면 제자리로 돌아갑니다. 승급이면 보드 위에 기물 고르기가 뜹니다. 한 번에 한 판이고 시작한 화면만 둡니다. 끝나면 PGN을 내려받습니다. 리그 기록에는 들어가지 않습니다 |
 | 제어 | 진행 제어 (이 PC에서만) |
 | 접속 | 폰용 주소와 QR, 안 될 때 할 일 |
 
 - 해설은 규칙으로 만든 한국어 문장입니다(`league/cec/commentary/templates_ko.toml`). 한 판 안에서 같은 문장을 두 번 쓰지 않습니다.
-- 브라우저 검사(개발용, node와 Playwright가 있는 장비): `node tools/m5_browser_checks.js --check all --out 폴더`. 작은 맛보기 리그(B 1,000, 동시 2판)로 서버를 켜서 지연, 폰 화면, 결과 숨김, 연출기를 확인하고 화면 사진을 남깁니다.
+- 브라우저 검사(개발용, node와 Playwright가 있는 장비): `node tools/m5_browser_checks.js --check all --out 폴더`. 작은 맛보기 리그(B 1,000, 동시 2판)로 서버를 켜서 연출기, 결과 숨김, 화면(PC, iPhone 13, Pixel 7 흉내), 지연, 다시 켜기, 도전(누르기와 끌어 놓기)을 확인하고 화면 사진을 남깁니다. `--check challenge,screens` 처럼 일부만 돌릴 수 있습니다.
+- 해설 측정(개발용): 기본 시범 리그를 고속 모드로 끝까지 두고 서버가 스스로 꺼지게 한 뒤(`--exit-when-done`, 측정·시험용 옵션), 두 도구를 돌립니다. 이 장비에서 리그는 동시 2판으로 59분 37초, 스톡피시 검사는 동시 2개로 5분쯤 걸렸습니다.
 
-1부 작업본에서 아직 없는 것: 기록실, 대회 화면, 도전의 끌어 놓기. 세 검증에서 고친 것과 받지 않은 것은 `docs/m5-spectator.md` 24절에 있습니다.
+  ```
+  scripts/watch.sh --no-open --autostart --assume-viewer --mode fast --jobs 2 --db 파일 --exit-when-done
+  python3 tools/m5_events.py --db 파일 --report 리포트.md
+  python3 tools/m5_sfcheck.py --db 파일 --jobs 2 --report 리포트.md
+  ```
+
+  `m5_events.py` 는 해설 이벤트 열한 종류를 세고 한 판 안의 같은 템플릿·같은 줄·같은 문장과 `skipped` 를 검사합니다. 데이터베이스를 읽기만 하지만 방송하지 않은 판까지 세므로, 리그가 도는 중에는 `--spoilers` 를 붙여야 돕니다. 해설 템플릿을 고친 뒤에는 `--remake 사본` 으로 저장된 판의 해설을 지금 템플릿으로 다시 만든 사본을 검사합니다(방송실은 방송한 판의 글을 바꾸지 않으므로). `m5_sfcheck.py` 는 확정된 블런더·희생 100건을 설정 `[stockfish]` 의 스톡피시로 다시 봅니다(90건 이상이면 통과, `--sample` 을 바꾸면 그 90%). 둘 다 규칙이 깨지면 종료 코드 1, 잘못 불렀거나 스톡피시가 없으면 2입니다.
+
+1부 작업본에서 아직 없는 것: 기록실(마일스톤 6 뒤), 대회 화면(마일스톤 4와 함께). 확인한 것과 못 한 것은 `reports/m5-spectator.md`·`reports/m5-commentary.md`, 구현하면서 바꾼 것은 `docs/m5-spectator.md` 22~25절에 있습니다.
 
 - 서버가 죽거나 창을 닫은 뒤 바로 다시 켜도 됩니다(죽은 서버의 박동은 이어받음). 같은 데이터베이스로 두 번 켜면 두 번째는 켜지지 않고 첫 번째 화면을 엽니다.
 
@@ -449,7 +458,7 @@ scripts/check.sh --full --keep-going   # 실패해도 끝까지
 |---|---|---|---|
 | `cargo-test` | `cargo test --release` (engine/) | 빠름, 전체 | 566개(무시 10개, 2026-11-30 결정 반영 뒤). `-j 2` 로 처음 빌드 포함 약 3분 반. 선별 빌드는 `cargo test --release --features tuning --target-dir target/tuning` 로 따로 돌립니다(같은 566개) |
 | `clippy` | `cargo clippy --release --all-targets -- -D warnings` (설치돼 있을 때만) | 빠름, 전체 | 3~4초, 다시 1초 미만. 경고 0건 |
-| `runner-tests` | `python -m unittest discover -s tests` (league/) | 빠름, 전체 | 40초쯤, 495개(2026-11-30 관전 화면과 결정 반영 뒤. python-chess 가 없으면 4개를 건너뜀) |
+| `runner-tests` | `python -m unittest discover -s tests` (league/) | 빠름, 전체 | 50초쯤, 521개(2026-12-01 해설 측정 도구, 도전 끌어 놓기와 두 검증 반영 뒤. python-chess 가 없으면 4개를 건너뜀, 스톡피시가 없으면 1개를 더 건너뜀) |
 | `mcts-tables` | `tools/gen_mcts_tables.py --check` (MCTS 점수 눈금 표가 엔진 소스와 같은지) | 빠름, 전체 | 1초 미만 |
 | `perft-report` | `tools/perft_report.py --out <로그 폴더>/m1-perft.md` | 전체 | 3~4초, 32개 모두 일치 |
 | `rules-cases` | `tools/rules_cases.py` | 전체 | 38초, 78,809개 |

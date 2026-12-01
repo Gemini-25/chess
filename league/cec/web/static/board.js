@@ -55,15 +55,23 @@ export class Board {
     this.check = false;
     this.selected = null;  // the challenge: the picked square
     this.marks = [];       // and the squares it may go to (from the server's legal list)
+    this.placed = null;    // a dropped move waiting for the server: {from, to}
+    this.lifted = null;    // the piece being dragged
     this.draw();
   }
 
-  squareAt(clientX, clientY) {
-    // The square under a click (null on the frame).
+  toBoard(clientX, clientY) {
+    // A screen point in board units (the 840 x 840 view box).
     const box = this.svg.getBoundingClientRect();
-    const x = ((clientX - box.left) / box.width) * 840 - 20;
-    const y = ((clientY - box.top) / box.height) * 840 - 20;
-    if (x < 0 || y < 0 || x >= 800 || y >= 800) return null;
+    return [((clientX - box.left) / box.width) * 840, ((clientY - box.top) / box.height) * 840];
+  }
+
+  squareAt(clientX, clientY) {
+    // The square under a point (null on the frame or off the board).
+    const [bx, by] = this.toBoard(clientX, clientY);
+    const x = bx - 20;
+    const y = by - 20;
+    if (!(x >= 0 && y >= 0 && x < 800 && y < 800)) return null;
     const col = Math.floor(x / 100);
     const row = Math.floor(y / 100);
     const file = this.flipped ? 7 - col : col;
@@ -72,6 +80,9 @@ export class Board {
   }
 
   setFlipped(flipped) {
+    // Redraw only on a change: a redraw ends a drag (the challenge calls
+    // this on every poll).
+    if (this.flipped === flipped) return;
     this.flipped = flipped;
     this.draw();
   }
@@ -84,8 +95,43 @@ export class Board {
     return [20 + col * 100, 20 + row * 100];
   }
 
+  // -- dragging (the challenge): the piece follows the pointer above the
+  // others; a ring shows the square under it. Any redraw ends the lift.
+  lift(square, touch) {
+    const el = this.svg.querySelector(`use[data-sq="${square}"]`);
+    if (!el) return false;
+    const ring = document.createElementNS(NS, "rect");
+    ring.setAttribute("class", "hover");
+    ring.setAttribute("width", "100");
+    ring.setAttribute("height", "100");
+    ring.setAttribute("visibility", "hidden");
+    this.svg.appendChild(ring);
+    this.svg.appendChild(el);
+    el.classList.add("dragging");
+    // Under a finger the piece is drawn bigger, so it shows around it.
+    this.lifted = { square, el, ring, scale: touch ? 1.6 : 1.1 };
+    return true;
+  }
+
+  follow(clientX, clientY) {
+    const d = this.lifted;
+    if (!d) return null;
+    const [px, py] = this.toBoard(clientX, clientY);
+    const [x0, y0] = this.xy(d.square);
+    d.el.setAttribute("transform", `translate(${px} ${py}) scale(${d.scale}) translate(${-x0 - 50} ${-y0 - 50})`);
+    const square = this.squareAt(clientX, clientY);
+    if (square) {
+      const [x, y] = this.xy(square);
+      d.ring.setAttribute("x", x);
+      d.ring.setAttribute("y", y);
+    }
+    d.ring.setAttribute("visibility", square ? "visible" : "hidden");
+    return square;
+  }
+
   set(fen, last = null, check = false, animate = true) {
     const previous = this.fen;
+    this.placed = null;
     this.fen = fen;
     this.last = last;
     this.check = check;
@@ -105,6 +151,8 @@ export class Board {
   }
 
   draw() {
+    clearTimeout(this.timer);  // a slide still running ends here
+    this.lifted = null;
     const parts = [];
     parts.push('<rect x="0" y="0" width="840" height="840" class="frame"/>');
     parts.push('<rect x="20" y="20" width="800" height="800" class="light"/>');
@@ -126,6 +174,11 @@ export class Board {
       parts.push(`<rect class="selected" x="${x}" y="${y}" width="100" height="100"/>`);
     }
     const { squares, side } = parseFen(this.fen || "8/8/8/8/8/8/8/8 w - - 0 1");
+    if (this.placed && squares[this.placed.from]) {
+      // Only where the piece was put down; the server's FEN follows.
+      squares[this.placed.to] = squares[this.placed.from];
+      delete squares[this.placed.from];
+    }
     if (this.check) {
       const king = side === "w" ? "K" : "k";
       for (const [sq, piece] of Object.entries(squares)) {

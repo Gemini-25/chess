@@ -23,6 +23,7 @@ from .detect import DERIVED_KINDS, EVENT_KINDS, PROGRESS_KINDS, GameContext  # n
 
 TEMPLATES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates_ko.toml")
 PLACEHOLDER = re.compile(r"\{(\w+)(?::(이|은|을|와|으로))?\}")
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 NAMES = (
     "mover", "opponent", "winner", "loser", "white", "black", "leader", "family", "trait", "style", "loss",
     "material", "swing", "lead", "plan", "old_plan", "target", "best", "san", "move_no", "remaining_pct",
@@ -112,6 +113,7 @@ class Templates:
         out = []
         ids = set()
         texts = set()
+        sentences = {}
         for kind, items in self.by_kind.items():
             if kind not in EVENT_KINDS + PROGRESS_KINDS:
                 out.append(f"unknown kind {kind}")
@@ -122,6 +124,12 @@ class Templates:
                 if t.text in texts:
                     out.append(f"{t.id}: the same text appears twice")
                 texts.add(t.text)
+                # "한 판 안에서 같은 문구가 두 번 나오지 않는다": a sentence in two
+                # templates could show twice in one game (two plan changes).
+                for sentence in template_sentences(t.text):
+                    if sentence in sentences and sentences[sentence] != t.id:
+                        out.append(f"{t.id}: the sentence {sentence!r} is also in {sentences[sentence]}")
+                    sentences.setdefault(sentence, t.id)
                 stripped = PLACEHOLDER.sub("", t.text)
                 if "{" in stripped or "}" in stripped:
                     out.append(f"{t.id}: a placeholder is malformed")
@@ -140,6 +148,11 @@ class Templates:
             if kind in EVENT_KINDS and sum(1 for t in items if t.has_style) < 3:
                 out.append(f"{kind}: fewer than three templates with {{style}}")
         return out
+
+
+def template_sentences(text):
+    """The sentences of a text (split after . ! ?), stripped."""
+    return [part.strip() for part in SENTENCE_END.split(text.strip()) if part.strip()]
 
 
 def _tag_ok(tag):
